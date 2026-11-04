@@ -1,10 +1,11 @@
 "use strict";
 const PREFIX = "open-ontologies-landing-";
-const CACHE = PREFIX + "2026-11-04-icons-fa15ea310b57";
+const CACHE = PREFIX + "2026-11-04-icons-fa15ea310b57-v2";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/favicon.svg", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png", "/icons/apple-touch-icon.png"];
 SHELL.push("/icons/icon-192.png?v=fa15ea310b57");
 SHELL.push("/icons/icon-512.png?v=fa15ea310b57");
 SHELL.push("/icons/icon-maskable-512.png?v=fa15ea310b57");
+SHELL.push("/favicon.ico", "/favicon.ico?v=fa15ea310b57", "/favicon.svg?v=fa15ea310b57", "/icons/apple-touch-icon.png?v=fa15ea310b57");
 const ASSETS = new Set(SHELL);
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
