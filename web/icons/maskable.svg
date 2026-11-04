@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="open-ontologies-title open-ontologies-desc">
+<!-- Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki) -->
+<title id="open-ontologies-title">Open Ontologies</title>
+<desc id="open-ontologies-desc">概念と関係がつながる、知識グラフの結晶。</desc>
+<defs>
+  <linearGradient id="open-ontologies-bg" x1="0" y1="0" x2="1" y2="1">
+    <stop stop-color="#754070"/><stop offset="1" stop-color="#3C244E"/>
+  </linearGradient>
+  <radialGradient id="open-ontologies-light" cx=".2" cy="0" r="1">
+    <stop stop-color="#F5A7E2" stop-opacity=".14"/><stop offset="1" stop-color="#F5A7E2" stop-opacity="0"/>
+  </radialGradient>
+</defs>
+<rect width="256" height="256" rx="0" fill="url(#open-ontologies-bg)"/>
+<rect width="256" height="256" rx="0" fill="url(#open-ontologies-light)"/>
+<g transform="translate(128 128) scale(.92) translate(-128 -128)"><path d="M128 61L195 128L128 195L61 128Z" fill="none" stroke="#F5A7E2" stroke-width="12" stroke-linejoin="round"/><path d="M128 77V101M179 128H155M128 179V155M77 128H101" fill="none" stroke="#F5A7E2" stroke-width="10"/><g fill="#F6FAFF"><circle cx="128" cy="61" r="16"/><circle cx="195" cy="128" r="16"/><circle cx="61" cy="128" r="16"/><path d="M128 100L156 128L128 156L100 128Z"/></g><circle cx="128" cy="195" r="16" fill="#F5A7E2"/></g>
+</svg>

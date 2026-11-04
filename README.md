@@ -10,8 +10,9 @@ ontology server or protocol bridge implementation.
 ## Contents
 
 - `web/`: buildless HTML, CSS, JavaScript, manifest, service worker, and icons.
-- `scripts/generate-web-icons.py`: deterministic PNG generation using only the
-  Python standard library. Run it after editing the icon artwork.
+- `scripts/generate-web-icons.py`: render the SVG originals with Chromium,
+  using only the Python standard library. Set `CHROME_BIN` if Chromium is not
+  on PATH or in the Playwright cache. Run it after editing the icon artwork.
 - `deploy/landing.caddy`: reusable public static-route snippet for Caddy.
 
 The page explains the endpoint, source-based access restrictions, and historical
@@ -87,3 +88,12 @@ Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (http
 
 Site code is licensed under the [MIT License](LICENSE). The backend and proxy
 remain separate projects with their own source and release histories.
+
+## Service icon
+
+The original artwork is `web/favicon.svg`; PNG and maskable exports are in
+`web/icons/`, with a real multi-size `web/favicon.ico` for legacy browsers.
+`web/server-icons.json` contains the public MCP implementation icon metadata,
+with PNG first and SVG as a scalable alternative. Keep its version queries in
+sync with changes to the artwork. The icon images are public static assets;
+MCP and application access policies are configured separately.
