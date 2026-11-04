@@ -44,6 +44,14 @@ The snippet makes only the explicitly listed page/assets public and never
 proxies MCP itself. Validate the whole Caddyfile before reloading. Keep the
 repository root and runtime credentials outside the public document root.
 
+## Crawler policy
+
+`/robots.txt` allows crawling the canonical `/` landing page and the explicit
+CSS/JS/manifest/icon assets needed to render it. All other paths are disallowed,
+including `/api`, `/mcp`, `/health`, `/.well-known/`, and the compatibility JSON.
+The file is publicly served with `Cache-Control: no-store`. The existing MCP
+network access policy remains the actual access control.
+
 ## PWA behavior
 
 HTTPS, a manifest with a stable app ID, standalone display mode, 192/512-pixel

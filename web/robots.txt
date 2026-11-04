@@ -1,0 +1,16 @@
+# Only the canonical landing page and its rendering assets may be crawled.
+User-agent: *
+Disallow: /
+Allow: /$
+Allow: /styles.css$
+Allow: /app.js$
+Allow: /sw.js$
+Allow: /manifest.webmanifest$
+Allow: /favicon.svg$
+Allow: /icons/
+
+# API, MCP, health and protocol-discovery endpoints are excluded.
+Disallow: /api
+Disallow: /mcp
+Disallow: /health
+Disallow: /.well-known/
