@@ -1,0 +1,384 @@
+{
+  "schema_version": 1,
+  "snapshot_id": "mcp-compat-proxy-v0.1.0-2026-11-01",
+  "captured_at_utc": "2026-11-01T07:34:51.636219+00:00",
+  "release": {
+    "version": "0.1.0",
+    "git_tag": "v0.1.0",
+    "git_tag_type": "annotated",
+    "identity_note": "Resolve v0.1.0^{commit} and v0.1.0^{tag} to obtain the release commit and tag object IDs. A manifest cannot contain the hash of its own containing commit. The tag adds environment records to unchanged tested executable source."
+  },
+  "author": {
+    "japanese_name": "佐々木隆志",
+    "english_name": "Takashi Sasaki",
+    "email": "takashi316@gmail.com",
+    "x_profile": "https://x.com/TakashiSasaki"
+  },
+  "host": {
+    "distribution": "Ubuntu 24.04.4 LTS",
+    "distribution_version_id": "24.04",
+    "kernel": "6.17.0-1011-oracle",
+    "architecture": "aarch64",
+    "logical_cpu_count": 4,
+    "docker_client": "29.7.2",
+    "docker_engine": "29.7.2",
+    "docker_api": "1.55",
+    "docker_storage_driver": "overlayfs",
+    "docker_image_store": "io.containerd.snapshotter.v1",
+    "docker_compose": "5.5.0",
+    "docker_buildx": "github.com/docker/buildx v0.36.1 1d8dde89b8aba914e05e45366770736fea1fd690",
+    "systemd": "systemd 255 (255.4-1ubuntu8.18)",
+    "git": "git version 2.43.0",
+    "python": "3.12.3"
+  },
+  "proxy": {
+    "application_version": "0.1.0",
+    "tested_binary_version": "mcp-compat-proxy 0.1.0+local.b9f384b9eaef",
+    "tested_source_commit": "b9f384b9eaef20c8c2932f279acc01f80b8aaf2a",
+    "source_sha256": {
+      "Makefile": "49fa775b819fd78cc9f4a945046519957462e6bf5b6f6d2039c15d092693bb58",
+      "cmd/mcp-compat-proxy/main.go": "b9238cdc83aae8de08baba30fa41edf6cd18bfc34482e371453cebea5a70732e",
+      "deploy/mcp-compat-proxy.service": "6adfbd69f3b1015690823ab38f877c45961baf82c7c8efdadb6b623de78e304c",
+      "go.mod": "6f82c74167025e4500077f335e7a0cb9302a8387d39f427be6c05b85efdbd586",
+      "go.sum": "6184efde48a3053a9ac99d80aa3709071979585108b182ef17463500fa0be91f",
+      "internal/bridge/bridge.go": "747126c7a8586a88fc2dc16a771042a31be46159e581983430f6d23939b7f1dd",
+      "internal/bridge/bridge_test.go": "e5bfe341405ffb94657b3d7cdba2bafc672c6ea54e58657c5a823e94815da503",
+      "internal/bridge/legacy.go": "3c24eb8e0385d2f16851481ea235bdc0391aa0bc16d1b78512ec39315c9d3489",
+      "scripts/check-http.py": "e81ad52530b288f622716757d18fbd9b40c5100a765945f4925d9eb5b709748f"
+    },
+    "binary_sha256": "80399d414b23ba495119aef680c883fcb17b7d10878c5b48ca50274880c25fe0",
+    "build_info": {
+      "go_version": "go1.26.10",
+      "dependencies": [
+        {
+          "module": "github.com/google/jsonschema-go",
+          "version": "v0.4.3",
+          "go_sum": "h1:/DBOLZTfDow7pe2GmaJNhltueGTtDKICi8V8p+DQPd0="
+        },
+        {
+          "module": "github.com/modelcontextprotocol/go-sdk",
+          "version": "v1.8.0",
+          "go_sum": "h1:KIvahhYqwtbeniWVPs3TcXEA7b8jEtwfBpOTAI+Urx4="
+        },
+        {
+          "module": "github.com/segmentio/asm",
+          "version": "v1.1.3",
+          "go_sum": "h1:WM03sfUOENvvKexOLp+pCqgb/WDjsi7EK8gIsICtzhc="
+        },
+        {
+          "module": "github.com/segmentio/encoding",
+          "version": "v0.5.4",
+          "go_sum": "h1:OW1VRern8Nw6ITAtwSZ7Idrl3MXCFwXHPgqESYfvNt0="
+        },
+        {
+          "module": "github.com/yosida95/uritemplate/v3",
+          "version": "v3.0.2",
+          "go_sum": "h1:Ed3Oyj9yrmi9087+NczuL5BwkIc4wvTb5zIM+UJPGz4="
+        },
+        {
+          "module": "golang.org/x/oauth2",
+          "version": "v0.35.0",
+          "go_sum": "h1:Mv2mzuHuZuY2+bkyWXIHMfhNdJAdwW3FuWeCPYN5GVQ="
+        },
+        {
+          "module": "golang.org/x/sync",
+          "version": "v0.20.0",
+          "go_sum": "h1:e0PTpb7pjO8GAtTs2dQ6jYa5BWYlMuX047Dco/pItO4="
+        },
+        {
+          "module": "golang.org/x/sys",
+          "version": "v0.41.0",
+          "go_sum": "h1:Ivj+2Cp/ylzLiEU89QhWblYnOE9zerudt9Ftecq2C6k="
+        },
+        {
+          "module": "golang.org/x/time",
+          "version": "v0.15.0",
+          "go_sum": "h1:bbrp8t3bGUeFOx08pvsMYRTCVSMk89u4tKbNOZbp88U="
+        }
+      ],
+      "settings": {
+        "-buildmode": "exe",
+        "-compiler": "gc",
+        "-trimpath": "true",
+        "DefaultGODEBUG": "cryptocustomrand=1,httpservecontentmaxranges=1,tlssecpmlkem=0,urlstrictcolons=0",
+        "CGO_ENABLED": "0",
+        "GOARCH": "arm64",
+        "GOOS": "linux",
+        "GOARM64": "v8.0"
+      }
+    },
+    "binary_reproduction": {
+      "verified": true,
+      "scope": "Byte-identical on the captured Linux arm64 host with Go 1.26.10 and the original source revision passed through linker variables.",
+      "original_build_vcs_flag": true,
+      "original_automatic_vcs_fields_present": false,
+      "portable_reproduction_build_vcs_flag": false,
+      "linker_variables": {
+        "main.sourceRevision": "b9f384b9eaef20c8c2932f279acc01f80b8aaf2a",
+        "main.sourceModified": "false"
+      }
+    },
+    "listen": "127.0.0.1:18081",
+    "mcp_path": "/mcp",
+    "health_path": "/health",
+    "backend_url": "http://127.0.0.1:18080/mcp",
+    "backend_request_timeout_seconds": 90,
+    "shared_legacy_application_sessions": 1,
+    "tool_catalog_sha256": "48490e7109d13a6e8a52e2e038540cfc111c343c3b2d733a6843dd89c496b5c6",
+    "catalog_hash_encoding": "UTF-8 JSON from frontend tools/list, keys sorted, ensure_ascii=false, separators comma/colon, no trailing newline",
+    "tools_exposed": 124,
+    "prompts_exposed": 6,
+    "running_process_binary_sha256": "80399d414b23ba495119aef680c883fcb17b7d10878c5b48ca50274880c25fe0"
+  },
+  "protocol": {
+    "frontend_observed_revision": "2026-07-28",
+    "frontend_advertised_revisions": [
+      "2026-07-28",
+      "2025-11-25",
+      "2025-06-18",
+      "2025-03-26",
+      "2024-11-05"
+    ],
+    "frontend_transport": "stateless Streamable HTTP, JSON responses, server/discover before initialize",
+    "backend_negotiated_revision": "2025-06-18",
+    "backend_transport": "stateful initialization-based Streamable HTTP with JSON/SSE response support",
+    "backend_advertised_server_info": {
+      "name": "rmcp",
+      "version": "1.4.0"
+    },
+    "backend_server_info_note": "The backend advertises rmcp SDK identity, not the open-ontologies application version. Application version is from /health.",
+    "tunnel_startup_negotiated_revision": "2026-07-28"
+  },
+  "backend": {
+    "application": "open-ontologies",
+    "application_version": "2.1.0",
+    "source_repository": "https://github.com/fabio-rovai/open-ontologies.git",
+    "source_commit": "cefe5997d04553ac495873e8aa1046c1d6b85f7d",
+    "source_clean": true,
+    "dockerfile_sha256": "b0bb9d9d01f44f23fe5e4980078b30d2066906a57809e38a5ccc20dca940c2c2",
+    "cargo_lock_sha256": "329c41370dfda48a7a9b5508ca6d79ccfe6d961f4907dc30c444141e9abc953b",
+    "rmcp_version": "1.4.0",
+    "image_origin": "Native local build of the official repository Dockerfile; no prebuilt open-ontologies registry image was pulled.",
+    "image_tag": "open-ontologies:arm64-local",
+    "image_id": "sha256:03a728dd19b91c70e07ccc3ff0880bc99fe98271406152e3aa2eda7898884d02",
+    "image_index_digest": "sha256:03a728dd19b91c70e07ccc3ff0880bc99fe98271406152e3aa2eda7898884d02",
+    "image_index_media_type": "application/vnd.oci.image.index.v1+json",
+    "local_repo_digests": [
+      "open-ontologies@sha256:03a728dd19b91c70e07ccc3ff0880bc99fe98271406152e3aa2eda7898884d02"
+    ],
+    "registry_publication_verified": false,
+    "platform": "linux/arm64",
+    "platform_manifest_digest": "sha256:3b0c300ca7b7f5783a863bdc9670fe60bd3b49d8bfbd75bff64b68bf73f57edd",
+    "image_config_digest": "sha256:b9ac9348ce5d976dd5d671433de3ce371a943ff0c4ff46329b6052c717ce19d4",
+    "attestation_manifest_digest": "sha256:27e0db2a9df0eb4921d330611d74a5af538c1e956873446ef074d14e80465806",
+    "created_at_utc": "2026-10-31T16:39:04.381598251Z",
+    "build_features": [
+      "embeddings",
+      "plugins",
+      "sql"
+    ],
+    "builder_base": "docker.io/library/rust:1-slim-bookworm@sha256:24707e70a4f1e23d9a7b25202ec43126d28a52294b96aad5c670df1fd1f1d400",
+    "runtime_base": "gcr.io/distroless/cc-debian12@sha256:e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa",
+    "build_provenance_resolved_dependencies": [
+      {
+        "uri": "pkg:docker/rust@1-slim-bookworm?platform=linux%2Farm64",
+        "digest": {
+          "sha256": "24707e70a4f1e23d9a7b25202ec43126d28a52294b96aad5c670df1fd1f1d400"
+        }
+      },
+      {
+        "uri": "pkg:docker/gcr.io/distroless/cc-debian12@latest?platform=linux%2Farm64",
+        "digest": {
+          "sha256": "e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa"
+        }
+      }
+    ],
+    "archive_oci_blob_hashes_verified": 26,
+    "runtime": {
+      "entrypoint": [
+        "open-ontologies"
+      ],
+      "command": [
+        "serve-http",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8080",
+        "--data-dir",
+        "/data"
+      ],
+      "user": "1001:1001",
+      "environment": {
+        "OPEN_ONTOLOGIES_STORAGE_MODE": "persistent",
+        "HOME": "/data"
+      },
+      "published_port": {
+        "host_ip": "127.0.0.1",
+        "host_port": 18080,
+        "container_port": 8080,
+        "protocol": "tcp"
+      },
+      "data_mount": {
+        "type": "bind",
+        "example_host_path": "./data",
+        "container_path": "/data",
+        "application_data_archived": false
+      },
+      "restart_policy": "unless-stopped"
+    },
+    "embeddings_provider_available": false,
+    "lean_oo_cert_in_image": false
+  },
+  "tunnel_client": {
+    "source_repository": "https://github.com/openai/tunnel-client",
+    "release_tag": "v0.0.19",
+    "version": "0.0.19+01d67bb4da0d8359b808b4761f8db171ab682cd7 (git sha: 01d67bb4da0d8359b808b4761f8db171ab682cd7)",
+    "source_commit": "01d67bb4da0d8359b808b4761f8db171ab682cd7",
+    "official_release_url": "https://github.com/openai/tunnel-client/releases/tag/v0.0.19",
+    "official_asset_url": "https://github.com/openai/tunnel-client/releases/download/v0.0.19/tunnel-client-v0.0.19-linux-arm64.zip",
+    "official_asset_sha256": "sha256:5a19e556c4a8736ab7a6fde6f0568f6e7411fa2dff21186fc15bc30e9b98a603",
+    "binary_sha256": "8a50b25d6055bc6e3e3a5c18c098637ab2be63f6e453b8ebebd02433deadba04",
+    "build_go_version": "go1.27.3",
+    "embedded_mcp_go_sdk": {
+      "module": "github.com/modelcontextprotocol/go-sdk",
+      "version": "v1.7.0",
+      "go_sum": "h1:yqjY2dsbKAC0LSuWZVBMrHgiG8ukXv6NRo0JiALay44="
+    },
+    "target": "http://127.0.0.1:18081/mcp",
+    "running_process_binary_sha256": "8a50b25d6055bc6e3e3a5c18c098637ab2be63f6e453b8ebebd02433deadba04"
+  },
+  "chatgpt_acceptance": {
+    "verified_on_utc": "2026-11-01",
+    "cloud_request_window_utc": {
+      "from": "2026-11-01T07:16:22Z",
+      "through": "2026-11-01T07:18:05Z"
+    },
+    "evidence": "User confirmation and supplied mobile ChatGPT screenshots, correlated with tunnel dispatch logs. Screenshots and request logs are retained privately outside the repository.",
+    "client": "ChatGPT mobile UI shown in user-supplied screenshots",
+    "client_build": null,
+    "model_id": null,
+    "cloud_server_build": null,
+    "unavailable_version_note": "Exact ChatGPT client, model and cloud implementation builds were not recorded and cannot be pinned by this local repository.",
+    "reported_tool_count": 124,
+    "user_reported_successful_tools": [
+      "onto_status",
+      "onto_marketplace",
+      "onto_validate",
+      "onto_align_fuzzy",
+      "onto_cache_list",
+      "onto_plugin_list",
+      "onto_action_list"
+    ],
+    "cloud_tool_response_payloads_independently_inspected": false,
+    "all_tools_exercised": false,
+    "curated_catalog_count_reported": 36,
+    "triples_loaded_reported": 0
+  },
+  "validation": {
+    "checked_on_utc": "2026-11-01",
+    "go_test_race": "passed (cached result reused; executable source unchanged)",
+    "go_vet": "passed",
+    "gofmt": "passed",
+    "go_build": "passed",
+    "tested_proxy_binary_reproduced_sha256": "80399d414b23ba495119aef680c883fcb17b7d10878c5b48ca50274880c25fe0",
+    "frontend_discovery_during_capture": "passed; backend calls were not repeated on the known idle-expired production session",
+    "tools_list_during_capture": "124 tools; cached frontend catalog",
+    "previous_direct_and_local_tunnel_calls": [
+      "onto_reason",
+      "onto_plan"
+    ],
+    "previous_direct_backend_calls": [
+      "onto_reason",
+      "onto_plan",
+      "onto_stats"
+    ],
+    "backend_catalog_schema_parity": true,
+    "persistence": "passed",
+    "host_reboot_performed": false,
+    "supervised_services": {
+      "docker.service": {
+        "RestartUSec": "2s",
+        "NRestarts": "0",
+        "ActiveState": "active",
+        "SubState": "running",
+        "UnitFileState": "enabled"
+      },
+      "mcp-compat-proxy.service": {
+        "RestartUSec": "5s",
+        "NRestarts": "1",
+        "ActiveState": "active",
+        "SubState": "running",
+        "UnitFileState": "enabled"
+      },
+      "openai-mcp-tunnel.service": {
+        "RestartUSec": "5s",
+        "NRestarts": "0",
+        "ActiveState": "active",
+        "SubState": "running",
+        "UnitFileState": "enabled"
+      }
+    },
+    "cloud_control_plane": {
+      "status": "ok",
+      "last_success_at_utc": "2026-11-01T07:34:45.108037158Z",
+      "consecutive_failures": 0
+    },
+    "cloud_dispatch_counters": {
+      "completed": 15,
+      "failures": 5,
+      "timeouts": 0
+    },
+    "delivery_counters_are_not_tool_success_counts": true,
+    "go_mod_verify": "passed"
+  },
+  "known_issues": [
+    {
+      "id": "legacy-idle-expiry",
+      "status": "unfixed",
+      "backend_idle_timeout_seconds": 300,
+      "description": "The proxy has no periodic backend ping or in-process session renewal. Idle rmcp sessions expire, and a later forwarded call can cause process exit; systemd recovers after a delay."
+    },
+    {
+      "id": "http-error-isolation",
+      "status": "unfixed",
+      "description": "A fixture HTTP429 causes the proxy process to exit. Ordinary RPC errors in a successful backend HTTP response leave the proxy usable. The production incident was not attributed to HTTP429."
+    },
+    {
+      "id": "backend-error-diagnostics",
+      "status": "unfixed",
+      "description": "Original backend HTTP/transport/decoding details are lost behind a generic process-exit message."
+    }
+  ],
+  "preserved_artifacts": [
+    {
+      "filename": "open-ontologies-arm64-local.docker.tar.gz",
+      "sha256": "526a5f8d96739777337612aded5d9ee124206500f1fea39f3baa92222f4b1ee0",
+      "size_bytes": 44996743
+    },
+    {
+      "filename": "mcp-compat-proxy",
+      "sha256": "80399d414b23ba495119aef680c883fcb17b7d10878c5b48ca50274880c25fe0",
+      "size_bytes": 12007912
+    },
+    {
+      "filename": "tunnel-client",
+      "sha256": "8a50b25d6055bc6e3e3a5c18c098637ab2be63f6e453b8ebebd02433deadba04",
+      "size_bytes": 23855264
+    },
+    {
+      "filename": "open-ontologies-source-cefe5997d045.tar.gz",
+      "sha256": "9b6d8445ff3f8d5089975baf6ae2b7686236157708c45fbd411c123eb7ce0887",
+      "size_bytes": 52934457
+    }
+  ],
+  "reproducibility_boundary": {
+    "exact_local_images_and_binaries_preserved": true,
+    "artifacts_committed_to_git": false,
+    "artifacts_published_remotely": false,
+    "fresh_docker_build_guaranteed_byte_identical": false,
+    "docker_build_note": "The original Dockerfile uses floating base names and apt repositories. Recorded base digests and source locks identify inputs but do not guarantee a later source rebuild is byte-identical. Restore the saved image for the captured image contents.",
+    "application_data_included": false,
+    "cloud_implementation_frozen": false,
+    "git_tag_is_new_snapshot_not_bugfix": true
+  }
+}

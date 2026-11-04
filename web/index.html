@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#163d38">
+  <meta name="description" content="Open Ontologies をMCPクライアントから。RDFの検索、検証、推論へつながる公開エンドポイントと接続案内。">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>Open Ontologies — 知識をつなぐMCP</title>
+  <link rel="canonical" href="https://open-ontologies.moukaeritai.work/">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">本文へ</a>
+  <header class="site-header wrap">
+    <a class="brand" href="/" aria-label="Open Ontologies ホーム"><img src="/favicon.svg" width="38" height="38" alt=""><span>Open Ontologies<small>MCP ACCESS POINT</small></span></a>
+    <nav aria-label="メイン"><a href="#connect">接続する</a><a href="#about">このサービスについて</a></nav>
+  </header>
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow"><span></span> OPEN KNOWLEDGE, CONNECTED.</p>
+        <h1 id="hero-title">知識をつなぎ、<br>対話で使う。</h1>
+        <p class="intro">オントロジーを、AIとの対話の中へ。<br>Open Ontologies の検索・検証・推論機能に、<br class="desktop-break">MCPクライアントからアクセスできます。</p>
+        <div class="hero-actions"><a class="button primary" href="#connect">接続先を確認 <span aria-hidden="true">↗</span></a><button class="button secondary" id="install" type="button">アプリとして追加 <span aria-hidden="true">＋</span></button></div>
+        <p class="quiet">このページは一般公開しています。MCPの利用には接続元の許可が必要です。</p>
+      </div>
+      <figure class="graph">
+        <div class="graph-top"><span>KNOWLEDGE GRAPH</span><span>RDF / OWL</span></div>
+        <svg viewBox="0 0 480 390" role="img" aria-labelledby="graph-title graph-desc">
+          <title id="graph-title">関係から知識をたどる</title><desc id="graph-desc">CellとTissue、Organをpart ofの関係でつなぐ概念図です。</desc>
+          <defs><pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#bdcec2"/></pattern></defs>
+          <rect width="480" height="390" fill="url(#dots)"/>
+          <g fill="none" stroke="#7a9a8e" stroke-width="1.5"><path d="M109 240L240 122L371 240M109 240H371M240 122V306"/><path d="M109 240L67 100M371 240L422 99" stroke-dasharray="4 6"/></g>
+          <g font-size="12" fill="#426a60" text-anchor="middle"><rect x="138" y="159" width="67" height="25" rx="12" fill="#f3f4eb"/><text x="172" y="176">part of</text><rect x="273" y="159" width="67" height="25" rx="12" fill="#f3f4eb"/><text x="307" y="176">part of</text></g>
+          <g><circle cx="240" cy="122" r="52" fill="#163d38"/><circle cx="109" cy="240" r="42" fill="#d5e7d1" stroke="#7a9a8e"/><circle cx="371" cy="240" r="42" fill="#e8b59a"/><circle cx="240" cy="306" r="17" fill="#163d38"/><circle cx="67" cy="100" r="8" fill="#8cae97"/><circle cx="422" cy="99" r="8" fill="#c27b59"/></g>
+          <g text-anchor="middle" font-weight="600" font-size="17"><text x="240" y="128" fill="#fbfaf3">Tissue</text><text x="109" y="246" fill="#163d38">Cell</text><text x="371" y="246" fill="#163d38">Organ</text></g>
+        </svg>
+        <figcaption><span>つながりを、扱える知識に。</span><span class="example">概念図の例</span></figcaption>
+      </figure>
+    </section>
+
+    <section class="connect wrap" id="connect" aria-labelledby="connect-title">
+      <div><p class="eyebrow">01 / CONNECT</p><h2 id="connect-title">ひとつの接続先から。</h2><p>MCPに対応したクライアントで、下のURLを接続先として指定してください。</p></div>
+      <div class="endpoint"><label for="endpoint">STREAMABLE HTTP ENDPOINT</label><div class="endpoint-row"><input id="endpoint" type="url" value="https://open-ontologies.moukaeritai.work/mcp" readonly spellcheck="false"><button id="copy" type="button" class="copy">コピー</button></div><p class="endpoint-note">許可された接続元で利用できます。アクセスできない場合は管理者へお問い合わせください。</p><p id="copy-status" class="status" role="status" aria-live="polite"></p></div>
+    </section>
+
+    <section class="capabilities wrap" aria-labelledby="capabilities-title">
+      <div class="section-heading"><p class="eyebrow">02 / EXPLORE</p><h2 id="capabilities-title">知識の構造と向き合う。</h2></div>
+      <div class="features">
+        <article><span class="feature-number">01</span><h3>たどる</h3><p>SPARQLでグラフを検索し、概念と概念の関係を調べる。</p><code>onto_query</code></article>
+        <article><span class="feature-number">02</span><h3>確かめる</h3><p>RDFの構文を検証し、オントロジーを扱う前に内容を確認する。</p><code>onto_validate</code></article>
+        <article><span class="feature-number">03</span><h3>推論する</h3><p>ルールに基づく推論で、グラフに含まれる関係を検討する。</p><code>onto_reason</code></article>
+      </div>
+    </section>
+
+    <section class="about wrap" id="about" aria-labelledby="about-title">
+      <div><p class="eyebrow">03 / ABOUT</p><h2 id="about-title">公開のしくみと、<br>確認できたこと。</h2><p><a href="https://github.com/fabio-rovai/open-ontologies">Open Ontologies</a> を、独立したGo製のMCP互換プロキシを通じて提供しています。プロキシは異なる世代のMCP通信方式を橋渡しします。</p></div>
+      <div class="record"><p class="record-label">動作確認の記録 <time datetime="2026-11-01">2026.11.01</time></p><dl><div><dt>Open Ontologies</dt><dd>2.1.0</dd></div><div><dt>公開ツール数（検証時）</dt><dd>124</dd></div><div><dt>プロキシの基準版</dt><dd>v0.1.0</dd></div></dl><p>ChatGPTでの接続と代表的なツールの実行を確認しています。上の値は検証時点の記録です。</p><a class="text-link" href="/compatibility.json">環境・バージョンの記録を見る <span aria-hidden="true">↗</span></a></div>
+    </section>
+    <div class="wrap notes"><details><summary>接続条件・既知の制約</summary><p>ランディングページとPWAのファイルは誰でも利用できます。MCPエンドポイントには接続元によるアクセス制限があります。接続するには管理者が許可したネットワークをご利用ください。</p><p>v0.1.0には、長時間の無操作後のバックエンドセッション失効や、エラー処理に関する既知の課題があります。環境記録に検証範囲と制約を記載しています。</p><p>ホーム画面へ追加すると、この案内ページをアプリのように開けます。オフラインで利用できるのは案内ページです。MCPの呼び出しにはネットワーク接続が必要です。</p></details></div>
+  </main>
+  <footer class="site-footer wrap"><div><strong>Open Ontologies</strong><p>独立したMCP接続サービス · <a href="/LICENSE.txt">Proxy: MIT License</a></p></div><p class="copyright">© 2026 佐々木隆志 (Takashi Sasaki)<br><a href="mailto:takashi316@gmail.com">takashi316@gmail.com</a> · <a href="https://x.com/TakashiSasaki">X: @TakashiSasaki</a></p></footer>
+  <dialog id="install-help" aria-labelledby="install-title"><button class="dialog-close" type="button" id="close-help" aria-label="閉じる">×</button><p class="eyebrow">INSTALL</p><h2 id="install-title">ホーム画面へ追加</h2><p>iPhone・iPadでは、Safariの共有メニューから「ホーム画面に追加」を選びます。</p><p>AndroidやPCでは、対応ブラウザのメニューから「アプリをインストール」または「ホーム画面に追加」を選んでください。表示名はブラウザによって異なります。</p><p>この案内ページがインストールされます。MCP接続先の設定は、お使いのMCPクライアントで行ってください。</p></dialog>
+  <noscript><p class="wrap">接続先URLは手動でコピーできます。PWAのオフライン対応にはJavaScriptが必要です。</p></noscript>
+</body>
+</html>
