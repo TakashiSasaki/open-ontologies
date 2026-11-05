@@ -4,6 +4,9 @@ Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (http
 
 ## 完了条件
 
+初版の以下の項目は実装・公開・検証済み。
+結果は [EXPORT-VERIFICATION-2026-11-05.md](EXPORT-VERIFICATION-2026-11-05.md) を参照。
+
 1. 本体を変更せず、読み取り専用APIから公開指定されたグラフを取得する。
 2. HTMLの一覧・語彙/グラフ別ページ・項目詳細・RDFダウンロードを生成する。
 3. RDFのIRI、リテラル、言語タグ、データ型、名前付きグラフを保持する。
