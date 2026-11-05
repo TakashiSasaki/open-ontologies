@@ -1,0 +1,2 @@
+# RDF parsing/serialization and RDFC-1.0; runtime is isolated outside Git.
+pyoxigraph==0.5.13

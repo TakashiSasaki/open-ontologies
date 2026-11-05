@@ -1,0 +1,16 @@
+# Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
+(open_ontologies_exports) {
+	redir /ontologies /ontologies/ 308
+	handle_path /ontologies/* {
+		root * {args[0]}
+		header Cache-Control "no-cache"
+		header X-Content-Type-Options nosniff
+		header Referrer-Policy strict-origin-when-cross-origin
+		header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+		@nquads path *.nq
+		header @nquads Content-Type "application/n-quads; charset=utf-8"
+		@turtle path *.ttl
+		header @turtle Content-Type "text/turtle; charset=utf-8"
+		file_server
+	}
+}

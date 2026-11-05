@@ -1,0 +1,13 @@
+{
+  "backend_url": "http://127.0.0.1:18080",
+  "base_url": "https://open-ontologies.moukaeritai.work/ontologies/",
+  "graphs": ["default"],
+  "history_repo": "/data/open-ontologies-exports/main",
+  "publish_root": "/data/service-exports/open-ontologies",
+  "max_quads": 200000,
+  "max_response_bytes": 67108864,
+  "max_output_bytes": 268435456,
+  "timeout_seconds": 60,
+  "canonicalization_seconds": 30,
+  "allow_empty": false
+}
