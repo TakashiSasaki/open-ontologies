@@ -8,7 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 
 def main():
@@ -71,9 +71,12 @@ def main():
         page.goto(origin + '/', wait_until='networkidle')
         await_ready = 'navigator.serviceWorker.ready.then(() => true)'
         assert page.evaluate(await_ready)
-        page.wait_for_function('Boolean(navigator.serviceWorker.controller)')
+        page.evaluate('''() => new Promise(resolve => {
+          if (navigator.serviceWorker.controller) resolve(true);
+          else navigator.serviceWorker.addEventListener('controllerchange', () => resolve(true), {once:true});
+        })''')
         page.locator('#copy').click()
-        page.wait_for_function('document.querySelector("#copy-status").textContent.length > 0')
+        expect(page.locator('#copy-status')).not_to_have_text('')
         assert page.evaluate('navigator.clipboard.readText()') == origin + '/mcp'
         page.evaluate('installPrompt = null')
         page.locator('#install').click()

@@ -74,6 +74,7 @@ def fetch_json(url, body=None, *, max_bytes=67108864, timeout=60):
 
 
 def validate_config(config):
+    NamedNode(config['base_url'])
     base = urlsplit(config['base_url'])
     if base.scheme != 'https' or not base.netloc or base.query or base.fragment or base.username:
         raise ValueError('base_url must be an absolute HTTPS URL without query/credentials')
@@ -308,9 +309,9 @@ def generate(quads, dest, config, *, source_version, generator, previous=None):
 <nav aria-label="メイン">{link('', 'データを閲覧')}{link('about.html', '出典とエクスポート情報')}</nav></header>
 <main id="main"><p class="eyebrow">ONTOLOGY EXPLORER</p><h1>{escape(title)}</h1>{body}</main>
 <footer><p>閲覧用スナップショット。MCPのストアを変更する操作はありません。</p>
-<p>サイト作成：佐々木隆志 (Takashi Sasaki) · <a href="mailto:takashi316@gmail.com">takashi316@gmail.com</a> ·
-<a href="https://x.com/TakashiSasaki">@TakashiSasaki</a></p>
-<p>© 2026 サイトコードと表示構成。RDFデータの権利・利用条件は各出典に従います。</p></footer></body></html>''')
+<p>Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) &lt;<a href="mailto:takashi316@gmail.com">takashi316@gmail.com</a>&gt;
+(<a href="https://x.com/TakashiSasaki">https://x.com/TakashiSasaki</a>)</p>
+<p>著作権表記はサイトコードと表示構成についてのものです。RDFデータの権利・利用条件は各出典に従います。</p></footer></body></html>''')
 
     assets = ROOT / 'export-assets'
     for name in ('export.css', 'search.js'):

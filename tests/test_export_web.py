@@ -133,6 +133,8 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(dirty.read_text(), 'preserve me')
 
     def test_scoped_queries_and_malformed_response_rejection(self):
+        with self.assertRaises(ValueError):
+            export.validate_config({**self.config, 'base_url': 'https://example.org/unsafe"path/'})
         query = export.query_for(['default', 'https://example.org/graph'])
         self.assertIn('VALUES ?g { <https://example.org/graph> }', query)
         self.assertNotIn('LIMIT', query)
