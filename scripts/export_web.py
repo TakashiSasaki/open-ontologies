@@ -32,8 +32,8 @@ from record_export import record
 ROOT = Path(__file__).resolve().parents[1]
 RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#'
 RDFS = 'http://www.w3.org/2000/01/rdf-schema#'
-OWL = 'http://www.w3.org/2002/07/owl#'
-COPYRIGHT = 'Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)'
+GENERATOR_PATHS = ['scripts/export_web.py', 'scripts/record_export.py', 'export-assets',
+                   'requirements-export.txt', 'LICENSE']
 
 
 def sha(data):
@@ -155,6 +155,15 @@ def namespace(node):
     return iri.rsplit('#', 1)[0] + '#' if '#' in iri else iri.rsplit('/', 1)[0] + '/'
 
 
+def namespace_title(ns):
+    return {'http://www.w3.org/2000/01/rdf-schema#': 'RDF Schema (RDFS)',
+            'http://www.w3.org/ns/prov#': 'PROV',
+            'http://xmlns.com/foaf/0.1/': 'FOAF',
+            'https://schema.org/': 'Schema.org',
+            'https://saref.etsi.org/core/': 'SAREF',
+            'http://www.co-ode.org/ontologies/pizza/pizza.owl#': 'Pizza ontology'}.get(ns, ns)
+
+
 def literal_label(quads, predicate):
     values = [q.object for q in quads if q.predicate.value == predicate and isinstance(q.object, Literal)]
     values.sort(key=lambda v: (0 if v.language == 'ja' else 1 if v.language == 'en' else 2, str(v)))
@@ -165,9 +174,14 @@ class Links(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.links = []
+        self.ids = set()
 
     def handle_starttag(self, tag, attrs):
         for key, value in attrs:
+            if key == 'id':
+                if value in self.ids:
+                    raise ValueError(f'Duplicate HTML id: {value}')
+                self.ids.add(value)
             if key in ('href', 'src') and value:
                 self.links.append(value)
 
@@ -195,6 +209,7 @@ def validate_output(directory, base_url):
     if set(merged) != set(dataset):
         raise ValueError('Graph exports do not reconstruct the full dataset')
     base_path = urlsplit(base_url).path
+    id_cache = {}
     for page in directory.rglob('*.html'):
         parser = Links()
         parser.feed(page.read_text())
@@ -212,13 +227,25 @@ def validate_output(directory, base_url):
                 target /= 'index.html'
             if not target.is_file():
                 raise ValueError(f'Broken internal link in {page.name}: {href}')
-    sitemap = ET.parse(directory / 'sitemap.xml')
-    for loc in sitemap.findall('.//{http://www.sitemaps.org/schemas/sitemap/0.9}loc'):
-        if not loc.text.startswith(base_url):
-            raise ValueError('Sitemap URL escapes export base')
-        name = loc.text[len(base_url):] or 'index.html'
-        if not (directory / name).is_file():
-            raise ValueError('Sitemap refers to a missing page')
+            if url.fragment and target.suffix == '.html':
+                if target not in id_cache:
+                    target_parser = Links()
+                    target_parser.feed(target.read_text())
+                    id_cache[target] = target_parser.ids
+                if unquote(url.fragment) not in id_cache[target]:
+                    raise ValueError(f'Broken fragment link: {href}')
+    ns = '{http://www.sitemaps.org/schemas/sitemap/0.9}'
+    for sitemap_path in [directory / 'sitemap.xml', *sorted((directory / 'sitemaps').glob('*.xml'))]:
+        sitemap = ET.parse(sitemap_path)
+        locations = sitemap.findall('.//' + ns + 'loc')
+        if len(locations) > 50000 or sitemap_path.stat().st_size > 50 * 1024 * 1024:
+            raise ValueError('Sitemap exceeds protocol limits')
+        for loc in locations:
+            if not loc.text.startswith(base_url):
+                raise ValueError('Sitemap URL escapes export base')
+            name = loc.text[len(base_url):] or 'index.html'
+            if not (directory / name).is_file():
+                raise ValueError('Sitemap refers to a missing page')
     return manifest
 
 
@@ -292,6 +319,7 @@ def generate(quads, dest, config, *, source_version, generator, previous=None):
     put('data/dataset.nq', nq_bytes(quads))
     graph_records = []
     cards = []
+    vocabulary_cards = []
     for graph, items in sorted(by_graph.items()):
         key = graph_key(graph)
         detail = f'graphs/{key}.html'
@@ -308,7 +336,7 @@ def generate(quads, dest, config, *, source_version, generator, previous=None):
             if g == graph:
                 groups[namespace(subject)].append(subject)
         sections = []
-        for ns, subjects in sorted(groups.items()):
+        for ns, subjects in sorted(groups.items(), key=lambda pair: (pair[0] == 'Blank nodes', pair[0])):
             entries = []
             for subject in sorted(subjects, key=str):
                 facts = outgoing[graph, subject]
@@ -318,8 +346,18 @@ def generate(quads, dest, config, *, source_version, generator, previous=None):
                 entries.append(f'<li data-search>{link(pages[graph, subject], label)}'
                                f'<span class="tag">{escape(types)}</span><p>{escape(comment)}</p>'
                                f'<code>{escape(str(subject))}</code></li>')
-            sections.append(f'<section class="namespace"><h2>{escape(ns)}</h2><ul class="terms">'
-                            + ''.join(entries) + '</ul></section>')
+            anchor = 'ns-' + sha(ns.encode())
+            if ns == 'Blank nodes':
+                sections.append(f'<details class="namespace" id="{anchor}"><summary>構造を表す匿名ノード（{len(subjects)}件）</summary>'
+                                '<p>制約やリストなどを表す、名前を持たないノードです。</p><ul class="terms">'
+                                + ''.join(entries) + '</ul></details>')
+            else:
+                ns_title = namespace_title(ns)
+                sections.append(f'<section class="namespace" id="{anchor}"><h2>{escape(ns_title)}</h2>'
+                                f'<p class="muted"><code>{escape(ns)}</code> · {len(subjects)} 項目</p><ul class="terms">'
+                                + ''.join(entries) + '</ul></section>')
+                vocabulary_cards.append(f'<li>{link(detail + "#" + anchor, ns_title)}'
+                                        f'<span class="tag">{len(subjects)} 項目</span><p><code>{escape(ns)}</code></p></li>')
         search = '<label class="search">項目を検索 <input type="search" data-filter placeholder="名前・IRI・説明で絞り込み"></label><p data-count role="status" aria-live="polite"></p>'
         page(detail, title, f'<p>{len(items)} クワッド · {sum(len(s) for s in groups.values())} 項目</p>'
              f'<p>{link(nq, "N-Quadsをダウンロード")} · {link(ttl, "Turtleをダウンロード")}</p>'
@@ -330,10 +368,13 @@ def generate(quads, dest, config, *, source_version, generator, previous=None):
         facts = outgoing[graph, subject]
         label = literal_label(facts, RDFS + 'label') or short(subject)
         comment = literal_label(facts, RDFS + 'comment') or ''
+        blank_note = ('<p class="muted">匿名ノードの番号はこのスナップショット内の表示用です。'
+                      'データの構造が変わると番号や閲覧URLも変わる場合があります。</p>'
+                      if isinstance(subject, BlankNode) else '')
         rows = ''.join(f'<tr><th scope="row">{term(q.predicate, graph)}</th><td>{term(q.object, graph)}</td></tr>' for q in facts)
         reverse = ''.join(f'<li>{term(q.subject, graph)} → {term(q.predicate, graph)}</li>' for q in incoming[graph, subject])
         page(name, label, f'<p>{link("graphs/" + graph_key(graph) + ".html", "グラフに戻る")}</p>'
-             f'<p class="iri"><code>{escape(str(subject))}</code></p><p class="lead">{escape(comment)}</p>'
+             f'<p class="iri"><code>{escape(str(subject))}</code></p>{blank_note}<p class="lead">{escape(comment)}</p>'
              '<h2>プロパティと値</h2><div class="table-wrap"><table><thead><tr><th>プロパティ</th><th>値</th></tr></thead>'
              f'<tbody>{rows}</tbody></table></div><h2>この項目への参照</h2>'
              + (f'<ul>{reverse}</ul>' if reverse else '<p>このグラフ内での参照はありません。</p>'))
@@ -341,7 +382,8 @@ def generate(quads, dest, config, *, source_version, generator, previous=None):
          '<p class="lead">クラス、プロパティ、データのつながりをブラウザから閲覧できます。</p>'
          '<p>保存されている内容のスナップショットです。各語彙の公式配布版全体を収録しているとは限りません。</p>'
          f'<div class="stats"><strong>{len(quads)}<small>クワッド</small></strong><strong>{len(by_graph)}<small>グラフ</small></strong>'
-         f'<strong>{len(pages)}<small>項目</small></strong></div><div class="cards">' + ''.join(cards) + '</div>'
+         f'<strong>{len(pages)}<small>項目</small></strong></div><h2>語彙・名前空間から探す</h2><ul class="vocabularies">'
+         + ''.join(vocabulary_cards) + '</ul><h2>グラフとダウンロード</h2><div class="cards">' + ''.join(cards) + '</div>'
          f'<p>{link("data/dataset.nq", "全選択データをN-Quadsでダウンロード")} · {link("manifest.json", "出力マニフェスト")}</p>'
          f'<p class="muted">データ取得：<time>{escape(stamp)}</time></p>')
     ns_values = sorted({namespace(q.subject) for q in quads})
@@ -362,10 +404,18 @@ def generate(quads, dest, config, *, source_version, generator, previous=None):
          + ('<ul>' + license_rows + '</ul>' if license_rows else '<p>今回のRDFには明示的なライセンス・出典述語がありません。再配布・利用時は各語彙の提供元の利用条件も確認してください。</p>')
          + f'<p>{link("manifest.json", "ファイル一覧とハッシュ")} · {link("data/dataset.nq", "N-Quads")} · {link("assets/LICENSE.txt", "サイトコードのMITライセンス")}</p>')
     urls = [''] + ['about.html'] + [g['page'] for g in graph_records] + sorted(pages.values())
-    sitemap = ET.Element('urlset', xmlns='http://www.sitemaps.org/schemas/sitemap/0.9')
-    for name in urls:
-        entry = ET.SubElement(sitemap, 'url')
-        ET.SubElement(entry, 'loc').text = base_url + name
+    sitemap_ns = 'http://www.sitemaps.org/schemas/sitemap/0.9'
+    sitemap = ET.Element('urlset' if len(urls) <= 40000 else 'sitemapindex', xmlns=sitemap_ns)
+    for start in range(0, len(urls), 40000):
+        chunk = sitemap if len(urls) <= 40000 else ET.Element('urlset', xmlns=sitemap_ns)
+        for name in urls[start:start + 40000]:
+            entry = ET.SubElement(chunk, 'url')
+            ET.SubElement(entry, 'loc').text = base_url + name
+        if chunk is not sitemap:
+            filename = f'sitemaps/pages-{start // 40000 + 1:04d}.xml'
+            put(filename, ET.tostring(chunk, encoding='utf-8', xml_declaration=True))
+            entry = ET.SubElement(sitemap, 'sitemap')
+            ET.SubElement(entry, 'loc').text = base_url + filename
     put('sitemap.xml', ET.tostring(sitemap, encoding='utf-8', xml_declaration=True))
     files = {str(p.relative_to(dest)): sha(p.read_bytes()) for p in sorted(dest.rglob('*')) if p.is_file()}
     manifest = {'format': 1, 'identity': identity, 'exported_at': stamp,
@@ -458,8 +508,10 @@ def run(config, input_file=None, report=None):
         if not quads and not config.get('allow_empty', False):
             raise ValueError('Empty export requires allow_empty=true; nothing published')
         quads = canonicalize(quads, config.get('canonicalization_seconds', 30))
-        revision = git(ROOT, 'rev-parse', 'HEAD').decode().strip()
-        dirty = bool(git(ROOT, 'status', '--porcelain', '--untracked-files=all').strip())
+        # Documentation/browser-test commits do not change rendered data.
+        # Identify the latest commit touching the actual generator closure.
+        revision = git(ROOT, 'log', '-1', '--format=%H', '--', *GENERATOR_PATHS).decode().strip()
+        dirty = bool(git(ROOT, 'status', '--porcelain', '--untracked-files=all', '--', *GENERATOR_PATHS).strip())
         generator = '0.1.0+local.' + revision[:12] + ('.dirty' if dirty else '')
         with tempfile.TemporaryDirectory(prefix='ontology-web-', dir=root.parent) as tmp:
             dest = Path(tmp) / 'content'

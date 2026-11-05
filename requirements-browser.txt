@@ -1,0 +1,2 @@
+# Optional deployment acceptance runner; browser executable can be supplied.
+playwright==1.64.1

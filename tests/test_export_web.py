@@ -165,6 +165,33 @@ class ExportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Broken internal link'):
             export.validate_output(content, self.config['base_url'])
 
+    def test_broken_namespace_anchor_is_rejected(self):
+        self.run_export()
+        content = self.repo / 'content'
+        page = content / 'index.html'
+        page.write_text(page.read_text() + '<a href="/ontologies/graphs/default.html#missing">broken</a>')
+        manifest = json.loads((content / 'manifest.json').read_text())
+        manifest['files']['index.html'] = export.sha(page.read_bytes())
+        (content / 'manifest.json').write_bytes(export.json_bytes(manifest))
+        with self.assertRaisesRegex(ValueError, 'Broken fragment link'):
+            export.validate_output(content, self.config['base_url'])
+
+    def test_existing_immutable_release_is_not_silently_replaced(self):
+        result = self.run_export()
+        current = (self.root / 'public/current').resolve()
+        (current / 'index.html').write_text('tampered')
+        with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+            export.publish(self.repo, self.root / 'public', self.config['base_url'])
+        self.assertEqual((current / 'index.html').read_text(), 'tampered')
+        self.assertEqual(export.git(self.repo, 'rev-parse', 'HEAD').decode().strip(), result['commit'])
+
+    def test_concurrent_history_change_withholds_publication(self):
+        result = self.run_export()
+        previous = (self.root / 'public/current').resolve()
+        with self.assertRaisesRegex(ValueError, 'changed concurrently'):
+            export.publish(self.repo, self.root / 'public', self.config['base_url'], expected_commit='0' * 40)
+        self.assertEqual((self.root / 'public/current').resolve(), previous)
+
     def test_http_errors_and_byte_limits_do_not_publish(self):
         self.run_export()
         head = export.git(self.repo, 'rev-parse', 'HEAD')

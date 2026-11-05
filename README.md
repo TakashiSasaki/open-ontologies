@@ -173,3 +173,19 @@ deletion, no-op exports, response limits and broken-link detection. They never
 write to the production MCP store. `--input-nquads` accepts a completed offline
 snapshot for isolated tests. A successful run validates hashes, RDF round trips
 and internal links before recording/publishing.
+
+Optional deployed browser acceptance uses a separate environment with
+`requirements-browser.txt` and an installed Chromium executable:
+
+```sh
+/data/service-builds/open-ontologies-browser-venv/bin/python tests/browser_export.py \
+  --url https://open-ontologies.moukaeritai.work/ontologies/ \
+  --output /data/service-builds/open-ontologies-web-export-evidence/browser \
+  --browser /path/to/headless_shell
+```
+
+It checks search, navigation, mobile overflow, public download hashes and the
+existing root PWA's offline shell/clipboard/help. It does not call the live API
+or establish universal browser installation support. Generator version metadata
+uses the latest commit touching its code/assets/dependency pin/license; later
+documentation-only commits do not generate an export revision.
