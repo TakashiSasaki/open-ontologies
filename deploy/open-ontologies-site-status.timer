@@ -1,0 +1,12 @@
+# Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
+[Unit]
+Description=Refresh public Open Ontologies metadata every five minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=10s
+Unit=open-ontologies-site-status.service
+
+[Install]
+WantedBy=timers.target

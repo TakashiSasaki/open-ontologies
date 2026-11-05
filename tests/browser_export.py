@@ -77,7 +77,7 @@ def main():
         })''')
         page.locator('#copy').click()
         expect(page.locator('#copy-status')).not_to_have_text('')
-        assert page.evaluate('navigator.clipboard.readText()') == origin + '/mcp'
+        assert page.evaluate('navigator.clipboard.readText()') == 'https://open-ontologies.moukaeritai.work/mcp/core'
         page.evaluate('installPrompt = null')
         page.locator('#install').click()
         assert page.locator('#install-help').is_visible()

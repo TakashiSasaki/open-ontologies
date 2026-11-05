@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Open Ontologies",
   "short_name": "Ontologies",
-  "description": "Open Ontologies MCPの接続案内と動作環境の記録。",
+  "description": "公開オントロジーの閲覧、MCP接続ガイド、ツール検索、運用状況。",
   "lang": "ja",
   "start_url": "/",
   "scope": "/",

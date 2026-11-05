@@ -1,8 +1,10 @@
 (open_ontologies_landing) {
-	@landing path / /index.html /styles.css /app.js /sw.js /manifest.webmanifest /favicon.svg /favicon.ico /icons/* /server-icons.json /compatibility.json /LICENSE.txt /robots.txt
+	@page_alias path /guide /tools /status /updates
+	redir @page_alias {path}/ 308
+	@landing path / /index.html /guide/ /guide/index.html /tools/ /tools/index.html /status/ /status/index.html /updates/ /updates/index.html /styles.css /app.js /sw.js /manifest.webmanifest /favicon.svg /favicon.ico /icons/* /server-icons.json /compatibility.json /LICENSE.txt /robots.txt
 	handle @landing {
 		root * {args[0]}
-		@refresh path / /index.html /sw.js /manifest.webmanifest /app.js /styles.css /compatibility.json /robots.txt
+		@refresh path / /index.html /guide/* /tools/* /status/* /updates/* /sw.js /manifest.webmanifest /app.js /styles.css /compatibility.json /robots.txt
 		header @refresh Cache-Control "no-store"
 		@manifest path /manifest.webmanifest
 		header @manifest Content-Type "application/manifest+json"
@@ -12,6 +14,18 @@
 		header X-Content-Type-Options nosniff
 		header Referrer-Policy strict-origin-when-cross-origin
 		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'"
+		file_server
+	}
+}
+
+# This directory contains one already-allowlisted observation, never runtime config.
+# No directory wildcard or file_server browse: only this exact filename is public.
+(open_ontologies_site_status) {
+	handle /service.json {
+		root * {args[0]}
+		header Cache-Control "no-store"
+		header Content-Type "application/json; charset=utf-8"
+		header X-Content-Type-Options nosniff
 		file_server
 	}
 }

@@ -216,7 +216,8 @@ def validate_output(directory, base_url):
         parser.feed(page.read_text())
         for href in parser.links:
             url = urlsplit(href)
-            if url.scheme or url.netloc or href.startswith('#') or url.path in ('/', '/favicon.svg'):
+            if url.scheme or url.netloc or href.startswith('#') or url.path in (
+                    '/', '/favicon.svg', '/guide/', '/tools/', '/status/', '/updates/'):
                 continue
             if not url.path.startswith(base_path):
                 raise ValueError(f'Link escapes export subdirectory: {href}')
@@ -306,7 +307,7 @@ def generate(quads, dest, config, *, source_version, generator, previous=None):
 <link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="{url('assets/export.css')}">
 <script src="{url('assets/search.js')}" defer></script></head>
 <body><a class="skip" href="#main">本文へ</a><header><a class="brand" href="/">Open Ontologies</a>
-<nav aria-label="メイン">{link('', 'データを閲覧')}{link('about.html', '出典とエクスポート情報')}</nav></header>
+<nav aria-label="メイン">{link('', 'データを閲覧')}{link('about.html', '出典とエクスポート情報')}<a href="/guide/">接続ガイド</a><a href="/tools/">ツール検索</a><a href="/status/">運用状況</a></nav></header>
 <main id="main"><p class="eyebrow">ONTOLOGY EXPLORER</p><h1>{escape(title)}</h1>{body}</main>
 <footer><p>閲覧用スナップショット。MCPのストアを変更する操作はありません。</p>
 <p>Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) &lt;<a href="mailto:takashi316@gmail.com">takashi316@gmail.com</a>&gt;

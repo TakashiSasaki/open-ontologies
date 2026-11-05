@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Read-only acceptance for navigation, catalogue, freshness, clipboard and PWA.
+
+Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
+"""
+import argparse
+import copy
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+from urllib.parse import urlsplit
+from playwright.sync_api import expect, sync_playwright
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--url', required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--browser', type=Path)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    origin = args.url.rstrip('/')
+    errors, requests = [], []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, executable_path=str(args.browser) if args.browser else None)
+        context = browser.new_context(viewport={'width': 1400, 'height': 1000},
+                                      permissions=['clipboard-read', 'clipboard-write'])
+        context.on('request', lambda req: requests.append(req.url))
+        page = context.new_page()
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        # Network errors are expected in explicit offline/error probes below;
+        # application exceptions are never ignored.
+        assert page.goto(origin, wait_until='networkidle').status == 200
+        record = page.request.get(origin + '/service.json').json()
+        assert record['check'] == 'ok'
+        expect(page.locator('[data-check]')).to_contain_text('正常')
+        expect(page.locator('[data-field="metrics.tools"]')).to_have_text(str(record['metrics']['tools']))
+        assert len(page.locator('header nav a').all()) == 6
+        page.locator('#copy').click()
+        assert page.evaluate('navigator.clipboard.readText()') == 'https://open-ontologies.moukaeritai.work/mcp/core'
+        page.locator('#profile-select').select_option('full')
+        page.locator('#copy').click()
+        assert page.evaluate('navigator.clipboard.readText()') == 'https://open-ontologies.moukaeritai.work/mcp'
+        page.evaluate('installPrompt = null')
+        page.locator('#install').click()
+        expect(page.locator('#install-help')).to_be_visible()
+        page.locator('#close-help').click()
+        page.screenshot(path=args.output / 'desktop-home.png', full_page=True)
+
+        page.goto(origin + '/tools/', wait_until='networkidle')
+        expect(page.locator('.tool-card')).to_have_count(record['profiles']['core']['tools'])
+        page.locator('#tool-search').fill('onto_version')
+        expect(page.locator('#tool-empty')).to_be_visible()
+        page.locator('#tool-expand').click()
+        expect(page.locator('.tool-card')).to_have_count(1)
+        expect(page.locator('.tool-card')).to_contain_text('スナップショット')
+        expect(page.locator('.tool-card .tag')).to_contain_text('変更の可能性')
+        share_url = page.url
+        page.reload(wait_until='networkidle')
+        expect(page.locator('#tool-search')).to_have_value('onto_version')
+        assert page.url == share_url
+        page.locator('#tool-search').fill('')
+        page.locator('#tool-access').select_option('read')
+        expect(page.locator('.tool-card')).to_have_count(record['metrics']['read_only'])
+        page.locator('#tool-search').fill('onto_status')
+        expect(page.locator('.tool-card')).to_have_count(1)
+        page.locator('#tool-search').fill('<script>alert(1)</script>')
+        expect(page.locator('.tool-card')).to_have_count(0)
+        assert page.locator('#tool-list script').count() == 0
+        page.goto(origin + '/tools/#onto_version', wait_until='networkidle')
+        expect(page.locator('#onto_version')).to_be_visible()
+        page.goto(origin + '/tools/', wait_until='networkidle')
+        page.screenshot(path=args.output / 'desktop-tools.png', full_page=True)
+
+        for path in ['/guide/', '/status/', '/updates/']:
+            response = page.goto(origin + path, wait_until='networkidle')
+            assert response.status == 200
+            assert page.locator('header nav a[aria-current="page"]').get_attribute('href') == path
+            page.screenshot(path=args.output / ('desktop-' + path.strip('/') + '.png'), full_page=True)
+        for width in [360, 390, 768]:
+            page.set_viewport_size({'width': width, 'height': 844})
+            for path in ['/', '/guide/', '/tools/', '/status/', '/updates/']:
+                page.goto(origin + path, wait_until='networkidle')
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (path, width)
+                assert all(link.is_visible() for link in page.locator('header nav a').all())
+                if width == 390:
+                    page.screenshot(path=args.output / ('mobile-' + (path.strip('/') or 'home') + '.png'), full_page=True)
+
+        # Fault injection is browser-side only; it never changes the public record.
+        stale = copy.deepcopy(record)
+        stale['last_success_at'] = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        page.route('**/service.json', lambda route: route.fulfill(json=stale))
+        page.goto(origin + '/status/', wait_until='networkidle')
+        expect(page.locator('[data-check]')).to_contain_text('最新の状態は未確認')
+        page.unroute('**/service.json')
+        failed = copy.deepcopy(record)
+        failed['check'] = 'failed'
+        page.route('**/service.json', lambda route: route.fulfill(json=failed))
+        page.reload(wait_until='networkidle')
+        expect(page.locator('[data-check]')).to_contain_text('最新の状態は未確認')
+        page.unroute('**/service.json')
+        page.route('**/service.json', lambda route: route.fulfill(status=503, body='unavailable'))
+        page.reload(wait_until='networkidle')
+        expect(page.locator('[data-check]')).to_contain_text('取得できません')
+        page.unroute('**/service.json')
+
+        page.goto(origin + '/', wait_until='networkidle')
+        assert page.evaluate('navigator.serviceWorker.ready.then(() => true)')
+        page.evaluate('''() => new Promise(resolve => {
+          if (navigator.serviceWorker.controller) resolve(true);
+          else navigator.serviceWorker.addEventListener('controllerchange', () => resolve(true), {once:true});
+        })''')
+        cache_urls = page.evaluate('''async () => {
+          const urls = [];
+          for (const name of await caches.keys()) for (const req of await (await caches.open(name)).keys()) urls.push(req.url);
+          return urls;
+        }''')
+        assert not any(urlsplit(u).path.startswith(('/mcp','/api','/health','/ontologies/','/service.json')) for u in cache_urls)
+        context.set_offline(True)
+        for path in ['/', '/guide/', '/tools/?set=full&q=onto_version', '/status/', '/updates/']:
+            page.goto(origin + path, wait_until='load')
+            expect(page.locator('h1')).to_be_visible()
+        page.goto(origin + '/status/', wait_until='load')
+        expect(page.locator('[data-check]')).to_contain_text('取得できません')
+        context.set_offline(False)
+        assert not any(urlsplit(u).path.startswith(('/mcp','/api','/health')) for u in requests)
+        assert not errors, errors
+        result = {'browser': browser.version, 'navigation': 'passed', 'search_and_sharing': 'passed',
+                  'readonly_filter': 'passed', 'clipboard_and_profiles': 'passed',
+                  'mobile_widths': [360,390,768], 'stale_failure_offline': 'passed', 'pwa': 'passed',
+                  'live_api_called': False, 'private_data_cached': False,
+                  'tools': record['metrics']['tools'], 'checked_at': record['checked_at'], 'page_errors': errors}
+        browser.close()
+    (args.output / 'site-browser.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == '__main__':
+    main()
