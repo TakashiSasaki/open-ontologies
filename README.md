@@ -92,7 +92,9 @@ Publish the committed `web/` tree into a new immutable release directory, then
 atomically replace a `current` symlink. Do not serve the editable worktree.
 Validate the complete Caddy configuration before reloading. Both page code and
 the worker are served with `no-store`; worker cache names must change with shell
-updates. The export has a separate immutable release and `no-cache` validation.
+updates. Version CSS/JS query strings in every HTML page as well, so an older
+cache-first worker cannot mix the new HTML with old shell code on the first visit.
+The export has a separate immutable release and `no-cache` validation.
 
 Robots allows the root page, required public assets and `/ontologies/`. API,
 MCP and health endpoints stay disallowed. The existing crawler policy is retained;

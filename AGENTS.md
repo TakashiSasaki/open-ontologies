@@ -11,6 +11,8 @@
   the RDF export scheduler remains undecided.
 - Generate PNG icons using scripts/generate-web-icons.py (Python standard library).
 - Validate JS syntax, manifest/icon integrity, responsive rendering, and service worker/offline behavior when changing the page.
+- On shell changes, bump both the worker cache and CSS/JS query versions in every
+  HTML page and the worker allowlist; verify upgrade from the prior cached shell.
 - Export code and templates live here; generated content/history lives in the independent
   open-ontologies-exports repository. Serve only validated committed content through
   the release directory, never Git metadata, databases, runtime config or live API routes.

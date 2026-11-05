@@ -6,10 +6,72 @@ Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (http
 import argparse
 import copy
 from datetime import datetime, timedelta, timezone
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import threading
 from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
+
+
+def verify_upgrade(browser, previous, current, record):
+    """Use a real prior worker/cache, then switch the loopback origin's files."""
+    active = [previous.resolve()]
+
+    class Handler(SimpleHTTPRequestHandler):
+        def translate_path(self, path):
+            relative = urlsplit(path).path.lstrip('/')
+            candidate = (active[0] / relative).resolve()
+            return str(candidate if candidate.is_relative_to(active[0]) else active[0] / '__missing__')
+
+        def do_GET(self):
+            if urlsplit(self.path).path == '/service.json':
+                body = json.dumps(record).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                super().do_GET()
+
+        def end_headers(self):
+            self.send_header('Cache-Control', 'no-store')
+            super().end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        origin = 'http://127.0.0.1:' + str(server.server_port)
+        page.goto(origin, wait_until='networkidle')
+        page.evaluate('navigator.serviceWorker.ready.then(() => true)')
+        page.evaluate('''() => new Promise(resolve => {
+          if (navigator.serviceWorker.controller) resolve(true);
+          else navigator.serviceWorker.addEventListener('controllerchange', () => resolve(true), {once:true});
+        })''')
+        old_cache = page.evaluate('caches.keys()')
+        assert old_cache
+        page.reload(wait_until='networkidle')
+        active[0] = current.resolve()
+        # A pre-existing cache-first worker controls this first new navigation.
+        page.reload(wait_until='networkidle')
+        expect(page.locator('header nav a')).to_have_count(6)
+        expect(page.locator('[data-check]')).to_contain_text('正常')
+        expect(page.locator('[data-field="metrics.tools"]')).to_have_text(str(record['metrics']['tools']))
+        assert page.locator('script[src*="?v="]').count() == 1
+        assert page.evaluate('getComputedStyle(document.querySelector(".metrics")).display') == 'grid'
+    finally:
+        context.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
 
 
 def main():
@@ -17,6 +79,8 @@ def main():
     parser.add_argument('--url', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--browser', type=Path)
+    parser.add_argument('--previous-web', type=Path, help='Prior public shell for a real worker upgrade probe')
+    parser.add_argument('--current-web', type=Path, help='New public shell for the upgrade probe')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     origin = args.url.rstrip('/')
@@ -130,6 +194,9 @@ def main():
                   'mobile_widths': [360,390,768], 'stale_failure_offline': 'passed', 'pwa': 'passed',
                   'live_api_called': False, 'private_data_cached': False,
                   'tools': record['metrics']['tools'], 'checked_at': record['checked_at'], 'page_errors': errors}
+        if args.previous_web and args.current_web:
+            verify_upgrade(browser, args.previous_web, args.current_web, record)
+            result['prior_worker_upgrade'] = 'passed'
         browser.close()
     (args.output / 'site-browser.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
     print(json.dumps(result, ensure_ascii=False, indent=2))

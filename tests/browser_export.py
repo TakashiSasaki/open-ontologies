@@ -21,6 +21,7 @@ def main():
     base = args.url.rstrip('/') + '/'
     origin = '{0.scheme}://{0.netloc}'.format(urlsplit(base))
     errors, requests = [], []
+    expected_offline = {'active': False}
     results = {}
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True,
@@ -31,7 +32,8 @@ def main():
         context.on('request', lambda request: requests.append(request.url))
         page = context.new_page()
         page.on('pageerror', lambda error: errors.append(str(error)))
-        page.on('console', lambda message: errors.append(message.text) if message.type == 'error' else None)
+        page.on('console', lambda message: errors.append(message.text)
+                if message.type == 'error' and not expected_offline['active'] else None)
         assert page.goto(base, wait_until='networkidle').status == 200
         manifest_response = page.request.get(base + 'manifest.json')
         assert manifest_response.ok
@@ -89,7 +91,9 @@ def main():
           }
           return urls;
         }''')
-        assert not any('/ontologies/' in url or '/mcp' in url or '/api/' in url for url in cache_urls)
+        assert not any('/ontologies/' in url or '/mcp' in url or '/api/' in url or '/service.json' in url
+                       for url in cache_urls)
+        expected_offline['active'] = True
         context.set_offline(True)
         page.reload(wait_until='load')
         assert page.locator('h1').is_visible()

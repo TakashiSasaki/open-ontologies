@@ -1,11 +1,12 @@
 "use strict";
 const PREFIX = "open-ontologies-landing-";
-const CACHE = PREFIX + "2026-11-05-navigation-v2";
+const CACHE = PREFIX + "2026-11-05-navigation-v3";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/favicon.svg", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png", "/icons/apple-touch-icon.png"];
 SHELL.push("/icons/icon-192.png?v=fa15ea310b57");
 SHELL.push("/icons/icon-512.png?v=fa15ea310b57");
 SHELL.push("/icons/icon-maskable-512.png?v=fa15ea310b57");
 SHELL.push("/favicon.ico", "/favicon.ico?v=fa15ea310b57", "/favicon.svg?v=fa15ea310b57", "/icons/apple-touch-icon.png?v=fa15ea310b57");
+SHELL.push("/styles.css?v=20261105-nav3", "/app.js?v=20261105-nav3");
 const PAGES = new Set(["/", "/index.html", "/guide/", "/guide/index.html", "/tools/", "/tools/index.html", "/status/", "/status/index.html", "/updates/", "/updates/index.html"]);
 for (const path of PAGES) if (!SHELL.includes(path)) SHELL.push(path);
 const ASSETS = new Set(SHELL);
