@@ -4,6 +4,7 @@ Disallow: /
 Allow: /$
 Allow: /styles.css$
 Allow: /app.js$
+Allow: /live.js$
 Allow: /sw.js$
 Allow: /manifest.webmanifest$
 Allow: /favicon.svg$
@@ -13,6 +14,7 @@ Allow: /ontologies/
 Sitemap: https://open-ontologies.moukaeritai.work/ontologies/sitemap.xml
 
 # API, MCP, health and protocol-discovery endpoints are excluded.
+Disallow: /web-api
 Disallow: /api
 Disallow: /mcp
 Disallow: /health

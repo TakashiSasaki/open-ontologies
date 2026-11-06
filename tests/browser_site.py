@@ -62,11 +62,28 @@ def verify_upgrade(browser, previous, current, record):
         active[0] = current.resolve()
         # A pre-existing cache-first worker controls this first new navigation.
         page.reload(wait_until='networkidle')
-        expect(page.locator('header nav a')).to_have_count(6)
+        expect(page.locator('header nav a')).to_have_count(7)
         expect(page.locator('[data-check]')).to_contain_text('正常')
         expect(page.locator('[data-field="metrics.tools"]')).to_have_text(str(record['metrics']['tools']))
         assert page.locator('script[src*="?v="]').count() == 1
         assert page.evaluate('getComputedStyle(document.querySelector(".metrics")).display') == 'grid'
+        # Await the asynchronous cache/registration checks themselves. An async
+        # predicate passed to wait_for_function may be a truthy Promise before
+        # its boolean result is resolved by the polling implementation.
+        page.evaluate("""async (oldKeys) => {
+          for (let attempt=0; attempt<150; attempt++) {
+            const keys=await caches.keys();
+            const registration=await navigator.serviceWorker.getRegistration();
+            const replaced=keys.some(k=>k.startsWith('open-ontologies-landing-') && !oldKeys.includes(k)) && oldKeys.every(k=>!keys.includes(k));
+            if(replaced && registration?.active?.state === 'activated' && navigator.serviceWorker.controller === registration.active && await caches.match('/workbench/')) return true;
+            await new Promise(resolve=>setTimeout(resolve,100));
+          }
+          throw new Error('New worker did not activate and cache the added page');
+        }""", old_cache)
+        context.set_offline(True)
+        page.goto(origin + '/workbench/', wait_until='load')
+        expect(page.locator('#workbench-form')).to_be_visible()
+        context.set_offline(False)
     finally:
         context.close()
         server.shutdown()
@@ -99,7 +116,7 @@ def main():
         assert record['check'] == 'ok'
         expect(page.locator('[data-check]')).to_contain_text('正常')
         expect(page.locator('[data-field="metrics.tools"]')).to_have_text(str(record['metrics']['tools']))
-        assert len(page.locator('header nav a').all()) == 6
+        assert len(page.locator('header nav a').all()) == 7
         page.locator('#copy').click()
         assert page.evaluate('navigator.clipboard.readText()') == 'https://open-ontologies.moukaeritai.work/mcp/core'
         page.locator('#profile-select').select_option('full')
@@ -179,7 +196,7 @@ def main():
           for (const name of await caches.keys()) for (const req of await (await caches.open(name)).keys()) urls.push(req.url);
           return urls;
         }''')
-        assert not any(urlsplit(u).path.startswith(('/mcp','/api','/health','/ontologies/','/service.json')) for u in cache_urls)
+        assert not any(urlsplit(u).path.startswith(('/web-api','/mcp','/api','/health','/ontologies/','/service.json')) for u in cache_urls)
         context.set_offline(True)
         for path in ['/', '/guide/', '/tools/?set=full&q=onto_version', '/status/', '/updates/']:
             page.goto(origin + path, wait_until='load')

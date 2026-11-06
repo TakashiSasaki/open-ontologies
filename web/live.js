@@ -1,0 +1,256 @@
+/* Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki) */
+"use strict";
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const api = "/web-api/v1/";
+  const timestamp = (value) => new Date(value).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", hour12: false }) + " JST";
+  const setMessage = (node, text, error = false) => {
+    node.textContent = text;
+    node.classList.toggle("status-error", error);
+  };
+  async function request(path, options = {}) {
+    const response = await fetch(api + path, { cache: "no-store", credentials: "omit", ...options });
+    let data;
+    try { data = await response.json(); } catch { throw new Error("応答を読み取れませんでした。少し待って再実行してください。"); }
+    if (!response.ok) throw new Error(data.error?.message || "読み取りサービスに接続できませんでした。");
+    return data;
+  }
+  const fallbackError = (error) => error instanceof TypeError ? "ネットワークに接続できません。接続後に再実行してください。" : error.message;
+  function element(tag, text) { const node = document.createElement(tag); node.textContent = text; return node; }
+
+  if ($("browse-form")) {
+    const parameters = new URLSearchParams(location.search);
+    $("browse-query").value = (parameters.get("q") || "").slice(0, 128);
+    if (["all", "class", "property"].includes(parameters.get("kind"))) $("browse-kind").value = parameters.get("kind");
+    let graph = parameters.get("graph") || "default";
+    let selected = parameters.get("id") || "";
+    let offset = 0;
+    let refreshController;
+    let detailController;
+    let busy = false;
+    let hasMore = false;
+
+    function syncURL() {
+      const p = new URLSearchParams();
+      if ($("browse-query").value.trim()) p.set("q", $("browse-query").value.trim());
+      if ($("browse-kind").value !== "all") p.set("kind", $("browse-kind").value);
+      if (graph !== "default") p.set("graph", graph);
+      if (selected) p.set("id", selected);
+      history.replaceState(null, "", location.pathname + (p.size ? "?" + p : ""));
+    }
+    function browseLink(id, text) {
+      const link = element("a", text);
+      link.href = "/explore/?" + new URLSearchParams({ graph, id });
+      link.addEventListener("click", (event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button) return;
+        event.preventDefault();
+        selected = id;
+        syncURL();
+        showDetail(true);
+      });
+      return link;
+    }
+    async function showDetail(focus = false) {
+      detailController?.abort();
+      if (!selected) return;
+      const controller = detailController = new AbortController();
+      $("resource-title").textContent = selected;
+      $("resource-properties").replaceChildren();
+      $("resource-time").textContent = "";
+      setMessage($("resource-hint"), "プロパティを読み込んでいます…");
+      if (focus) $("resource-detail").focus({ preventScroll: false });
+      try {
+        const data = await request("resource?" + new URLSearchParams({ graph, id: selected }), { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const properties = $("resource-properties");
+        for (const item of data.properties) {
+          const term = element("dt", "");
+          term.append(browseLink(item.p, item.p));
+          const value = element("dd", "");
+          const clipped = Number(item.length) > data.value_char_limit;
+          if (item.kind === "iri" && !clipped) {
+            const id = item.value;
+            value.append(browseLink(id, id));
+          } else value.append(element("span", item.value));
+          if (item.kind === "bnode") value.append(element("small", "匿名ノード（IRIによる再検索の対象外）。詳細は静的スナップショットを参照してください。"));
+          if (item.lang) value.append(element("small", "言語: " + item.lang));
+          if (item.datatype) value.append(element("small", "データ型: " + item.datatype));
+          if (clipped) value.append(element("small", `先頭${data.value_char_limit.toLocaleString()}文字を表示（全${Number(item.length).toLocaleString()}文字）`));
+          properties.append(term, value);
+        }
+        setMessage($("resource-hint"), data.truncated ? "先頭100件を表示しています。続きは静的スナップショットのデータも参照してください。" : `${data.properties.length}件のプロパティ値。` + (data.properties.length ? "リンクから関係をたどれます。" : "このグラフには、この識別子を主語とするデータがありません。"));
+        $("resource-time").textContent = "取得: " + timestamp(data.observed_at);
+      } catch (error) {
+        if (error.name !== "AbortError") setMessage($("resource-hint"), fallbackError(error), true);
+      }
+    }
+    async function refresh() {
+      refreshController?.abort();
+      const controller = refreshController = new AbortController();
+      busy = true;
+      hasMore = false;
+      $("browse-prev").disabled = true;
+      $("browse-next").disabled = true;
+      $("resource-list").replaceChildren();
+      $("browse-page").textContent = "";
+      $("live-time").textContent = "";
+      setMessage($("browse-message"), "現在のグラフから検索しています…");
+      setMessage($("live-status"), "現在のデータを確認しています…");
+      try {
+        // Sequential requests also keep ordinary page use below the public
+        // concurrency limit; each observation has its own timestamp.
+        const status = await request("status?" + new URLSearchParams({ graph }), { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        $("browse-graph").replaceChildren(...status.graphs.map((id) => {
+          const option = element("option", id === "default" ? "既定のグラフ" : id);
+          option.value = id;
+          return option;
+        }));
+        $("browse-graph").value = graph;
+        setMessage($("live-status"), `${status.triples.toLocaleString()} トリプル · 現在の公開グラフ`);
+        $("live-time").textContent = "件数の確認: " + timestamp(status.observed_at) + " · 本体 " + status.engine_version;
+        const query = new URLSearchParams({ graph, q: $("browse-query").value.trim(), kind: $("browse-kind").value, offset });
+        const data = await request("resources?" + query, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        for (const item of data.items) {
+          const row = document.createElement("li");
+          row.append(browseLink(item.id, item.label || item.id));
+          if (item.label) row.append(element("code", item.id));
+          $("resource-list").append(row);
+        }
+        hasMore = data.has_more && offset < 10000;
+        const range = data.items.length ? `${offset + 1}–${offset + data.items.length}件目` : "該当なし";
+        setMessage($("browse-message"), `${range} · 取得: ${timestamp(data.observed_at)}` + (data.has_more && !hasMore ? "。検索語でさらに絞り込んでください。" : ""));
+        $("browse-page").textContent = range;
+        if (selected) await showDetail();
+      } catch (error) {
+        if (error.name !== "AbortError") {
+          setMessage($("browse-message"), fallbackError(error), true);
+          setMessage($("live-status"), "最新の取得に失敗しました。再度更新してください。", true);
+        }
+      } finally {
+        if (refreshController === controller) {
+          busy = false;
+          $("browse-prev").disabled = offset === 0;
+          $("browse-next").disabled = !hasMore;
+        }
+      }
+    }
+    $("browse-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      offset = 0;
+      if (graph !== $("browse-graph").value) {
+        selected = "";
+        detailController?.abort();
+        $("resource-title").textContent = "リソースの詳細";
+        $("resource-properties").replaceChildren();
+        $("resource-time").textContent = "";
+        setMessage($("resource-hint"), "検索結果からリソースを選んでください。");
+      }
+      graph = $("browse-graph").value;
+      syncURL();
+      refresh();
+    });
+    $("browse-prev").addEventListener("click", () => { offset = Math.max(0, offset - 25); refresh(); });
+    $("browse-next").addEventListener("click", () => { offset += 25; refresh(); });
+    $("live-refresh").addEventListener("click", refresh);
+    const interval = setInterval(() => { if ($("auto-refresh").checked && !document.hidden && !busy) refresh(); }, 15000);
+    window.addEventListener("pagehide", () => { clearInterval(interval); refreshController?.abort(); detailController?.abort(); });
+    refresh();
+  }
+
+  if ($("workbench-form")) {
+    const limit = 64 * 1024;
+    const bytes = () => new TextEncoder().encode($("rdf-input").value).length;
+    const count = () => { $("input-size").textContent = `${bytes().toLocaleString()} / 65,536 bytes`; };
+    let controller;
+    let lastResult;
+    let cancelRequested = false;
+    const sample = '@prefix ex: <https://example.org/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\nex:Dog rdfs:subClassOf ex:Animal .\nex:Fido a ex:Dog .\n';
+    const controls = [...$("workbench-form").querySelectorAll("input, select, textarea, button")].filter((node) => node.id !== "cancel-job");
+    function toggleOptions() {
+      $("reason-options").hidden = $("operation").value !== "reason";
+      $("convert-options").hidden = $("operation").value !== "convert";
+    }
+    function resetResult() {
+      lastResult = null;
+      $("job-result").hidden = true;
+      $("rdf-output").value = "";
+      $("job-report").textContent = "";
+      $("report-details").open = false;
+    }
+    $("load-example").addEventListener("click", () => { $("rdf-input").value = sample; $("input-format").value = "turtle"; count(); });
+    $("rdf-input").addEventListener("input", count);
+    $("operation").addEventListener("change", toggleOptions);
+    $("input-file").addEventListener("change", async () => {
+      const file = $("input-file").files[0];
+      if (!file) return;
+      if (file.size > limit) { setMessage($("job-message"), "ファイルは64 KiB以内にしてください。", true); return; }
+      try {
+        $("rdf-input").value = await file.text();
+        $("input-format").value = file.name.toLowerCase().endsWith(".nt") ? "ntriples" : "turtle";
+        count();
+        setMessage($("job-message"), "ファイルをブラウザで開きました。「実行」でサーバーへ送信します。");
+      } catch { setMessage($("job-message"), "ファイルを読み取れませんでした。", true); }
+    });
+    $("cancel-job").addEventListener("click", () => { cancelRequested = true; controller?.abort(); });
+    $("workbench-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (controller) return;
+      resetResult();
+      if (!$("rdf-input").value.trim() || bytes() > limit) { setMessage($("job-message"), "空でないRDFを64 KiB以内で入力してください。", true); return; }
+      const input = { operation: $("operation").value, content: $("rdf-input").value, format: $("input-format").value };
+      if (input.operation === "convert") input.to = $("output-format").value;
+      if (input.operation === "reason") input.profile = $("reason-profile").value;
+      controls.forEach((node) => { node.disabled = true; });
+      $("cancel-job").hidden = false;
+      cancelRequested = false;
+      controller = new AbortController();
+      const timer = setTimeout(() => controller?.abort(), 20000);
+      setMessage($("job-message"), "専用の一時ストアで計算しています…");
+      try {
+        const data = await request("calculate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal: controller.signal });
+        lastResult = data;
+        const report = { ...data.report };
+        delete report.content;
+        const warnings = [];
+        if (report.complete === false || report.scope?.complete === false || report.truncated === true || report.fixpoint_reached === false) warnings.push("結果は部分的です。診断レポートの完了条件を確認してください。");
+        if (report.exports_fewer_triples_than_read || report.constructs_not_exported?.length || report.constructs_not_round_trippable?.length || report.unsupported_constructs?.length || report.unsupported_features?.length || report.skipped?.length) warnings.push("未対応または変換されなかった構文があります。診断レポートを確認してください。");
+        $("job-summary").textContent = `${data.input_triples.toLocaleString()}トリプルを入力。` + (data.valid ? "構文検証に合格しました。" : "計算結果を受け取りました。") + warnings.join(" ");
+        $("job-summary").classList.toggle("status-error", warnings.length > 0);
+        $("job-scope").textContent = "このリクエストだけの一時ストアで実行。共有データの変更なし。完了: " + timestamp(new Date()) + " · 本体 " + data.engine_version;
+        $("rdf-output").hidden = $("output-label").hidden = typeof data.content !== "string";
+        $("rdf-output").value = data.content || "";
+        $("job-report").textContent = JSON.stringify({ ...data, content: undefined, report: data.report ? report : undefined }, null, 2);
+        $("report-details").open = warnings.length > 0 || typeof data.content !== "string";
+        $("download-result").hidden = false;
+        $("job-result").hidden = false;
+        setMessage($("job-message"), warnings.length ? "計算が終了しました。結果に注意事項があります。" : "計算が終了しました。下に結果を表示しています。");
+      } catch (error) {
+        setMessage($("job-message"), error.name === "AbortError" ? (cancelRequested ? "中止しました。完全な計算結果はありません。" : "応答が時間内に届きませんでした。入力を小さくして再実行してください。") : fallbackError(error), true);
+      } finally {
+        clearTimeout(timer);
+        controller = null;
+        controls.forEach((node) => { node.disabled = false; });
+        $("cancel-job").hidden = true;
+      }
+    });
+    $("download-result").addEventListener("click", () => {
+      if (!lastResult) return;
+      const extensions = { turtle: "ttl", ntriples: "nt", rdfxml: "rdf", nquads: "nq", trig: "trig", jsonld: "jsonld", ofn: "ofn" };
+      const hasContent = typeof lastResult.content === "string";
+      const blob = new Blob([hasContent ? lastResult.content : JSON.stringify(lastResult, null, 2)], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "ontology-result." + (hasContent ? extensions[lastResult.format] || "txt" : "json");
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    window.addEventListener("pagehide", () => controller?.abort());
+    toggleOptions();
+    count();
+  }
+})();

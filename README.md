@@ -11,6 +11,8 @@ Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (http
 ## Navigation
 
 - `/`: browsing, connection and discovery entry points; dated current observations.
+- `/explore/`: current public graph, bounded name/IRI search and linked resource details.
+- `/workbench/`: temporary-input validation, conversion, RDFS/OWL-RL, EL and defect analysis.
 - `/ontologies/`: generated, searchable RDF snapshot, resource pages and downloads.
 - `/guide/`: connection setup, endpoint selector, scope limits and FAQ.
 - `/tools/`: current names and annotations, profile/search filters and shareable queries.
@@ -22,7 +24,8 @@ The recommended initial endpoint is `/mcp/core`. The existing `/mcp` full catalo
 remains available, along with `/mcp/authoring`, `/mcp/validation`, `/mcp/reasoning`
 and `/mcp/data`. Profiles filter discovery; they share a backend and are not tenant
 or authorization boundaries. MCP access remains restricted independently from
-these public pages. The browser pages never call MCP, health or administrative APIs.
+these public pages. The browser calls only the separate `/web-api/v1/` read-only API. It never calls
+MCP, native health, administrative APIs or arbitrary SPARQL.
 
 `onto_status` reports software versions. `onto_version` **writes a labeled store
 snapshot**; it is not a version-information query. Tool annotations are advisory,
@@ -45,6 +48,41 @@ older than 15 minutes is not shown as a fresh health observation.
 
 `web/compatibility.json` is the frozen initial proxy v0.1.0 record. It is historical
 and must not be rewritten to masquerade as a current observation.
+
+## Live browsing and temporary calculations
+
+The separate `open-ontologies-web` binary in the Open Ontologies adapter repository
+listens on loopback port 18085. Caddy proxies `/web-api/*` without source restrictions;
+existing `/mcp*` filtering is unchanged. Do not proxy the native `/api/*` router.
+The service exposes only status, fixed-template search, resource details, and
+calculation over supplied text. Configured graphs alone are public (initially the
+same default graph already exported). There is no shared-store edit endpoint.
+
+`web/live.js` submits searches on demand, supports paging and an optional 15-second
+refresh while visible, and links IRIs within the explorer. Blank-node IDs are shown as values only:
+SPARQL query blank labels are existential, not persistent node references. Use
+the canonical static snapshot for blank-node detail navigation. Every read
+has its observation timestamp; pages are not a transactional multi-query snapshot.
+Stored labels and RDF values are rendered as text, never HTML. Labels/values and
+page sizes are bounded, with truncation noted. Browser history contains search
+terms and selected resource IDs. This is public data browsing, not private search.
+
+Workbench input is sent only on explicit execution; opening a local file stays
+in the browser until then. The server accepts only Turtle/N-Triples text, capped
+at 64 KiB/2,000 triples. Each job starts a hash-pinned native worker in fresh memory
+state, with a 15-second deadline, 512 MiB address-space limit and at most two jobs.
+Conversion also offers RDF/XML, JSON-LD, TriG, N-Quads and OFN outputs. No remote
+context fetching, server file paths or persistent saves are available. Results
+and diagnostic reports can be downloaded. Computation success is not a claim of
+complete OWL support or a verified logical proof. Native caveats are preserved.
+
+No user input or API result is stored in localStorage or the service-worker cache.
+The application logs operation/status/duration only, not calculation bodies.
+The service uses a separate restricted systemd identity with no production data
+mount. Workers isolate application state; they are not per-request VMs. Fixed
+query templates, rate/concurrency/size limits bound public usage. Native synchronous
+query execution is not canceled merely by an HTTP deadline; that engine limitation
+is tracked in the adapter plan. See its `docs/PUBLIC-WEB.md` for the exact contract.
 
 ## Current public observations
 
@@ -75,12 +113,13 @@ The timer resumes with the existing lingering user manager on host startup.
 ## Caddy and atomic publication
 
 Import `deploy/landing.caddy` and `deploy/exports.caddy`. In the existing site
-block use three snippets, each pointing at a public-only directory:
+block use four snippets, each pointing at a public-only directory:
 
 ```caddyfile
 import open_ontologies_landing /path/to/site/current
 import open_ontologies_exports /path/to/export/current
 import open_ontologies_site_status /path/to/public-observation
+import open_ontologies_public_web
 ```
 
 `open_ontologies_site_status` exposes only the exact `/service.json` path.
@@ -97,7 +136,7 @@ cache-first worker cannot mix the new HTML with old shell code on the first visi
 The export has a separate immutable release and `no-cache` validation.
 
 Robots allows the root page, required public assets and `/ontologies/`. API,
-MCP and health endpoints stay disallowed. The existing crawler policy is retained;
+MCP, `/web-api/`, and health endpoints stay disallowed. The existing crawler policy is retained;
 it is not access control. Sitemap covers generated RDF pages.
 
 ## RDF generation and independent Git history
@@ -147,6 +186,8 @@ Optional browser acceptance uses a separate venv with
 /path/to/browser-venv/bin/python -m playwright install chromium --only-shell
 /path/to/browser-venv/bin/python tests/browser_site.py \
   --url https://open-ontologies.moukaeritai.work --output /private/site-evidence
+/path/to/browser-venv/bin/python tests/browser_live.py \
+  --url https://open-ontologies.moukaeritai.work --output /private/live-evidence
 /path/to/browser-venv/bin/python tests/browser_export.py \
   --url https://open-ontologies.moukaeritai.work/ontologies/ --output /private/export-evidence
 ```

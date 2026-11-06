@@ -1,6 +1,6 @@
 # Development
 
-- Static landing page in web/, served by Caddy; no bundler or package install required.
+- Static application shell in web/, served by Caddy; no bundler or package install required.
 - All web assets must remain public; MCP and health endpoint access policies are separate.
 - Service worker caches only the explicit public shell allowlist, never MCP, health, OAuth or POST traffic.
 - Keep compatibility.json as the frozen proxy v0.1.0 historical baseline. Current facts
@@ -15,6 +15,11 @@
   HTML page and the worker allowlist; verify upgrade from the prior cached shell.
 - Export code and templates live here; generated content/history lives in the independent
   open-ontologies-exports repository. Serve only validated committed content through
-  the release directory, never Git metadata, databases, runtime config or live API routes.
+  the release directory, never Git metadata, databases or runtime config.
+- Public interactive browsing and private calculations were authorized on 2026-11-06.
+  Browser requests may use only the dedicated `/web-api/v1/` read-only service,
+  never arbitrary native REST, MCP or shared-store mutations. Caddy keeps the
+  existing MCP source restrictions; the public web API has no source filter.
+  Never cache API results or user input, and preserve private-worker isolation.
 - Read-only export is authorized; scheduling and GitHub publication are not configured.
 - Canonical check: `make check PYTHON=<export-venv>/bin/python`.
