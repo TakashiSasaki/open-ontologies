@@ -26,8 +26,10 @@ version and SHA-256. Generic protocol bridging remains unchanged.
   the image. Existing action templates required no migration and were preserved.
 - The complete 141-quad production graph and all rows of the policy, action and
   invariant registries matched before/after; one entry in each registry.
-- Production integration passed: 125 tools, 39 read-only hints, four existing
-  profiles, private/inline calls and unchanged shared triple count.
+- Native discovery exposed 124 tools. The production MCP catalog also
+  included the adapter's `onto_action_info`, for 125 entries. Integration
+  verified 39 read-only hints, four existing profiles, private and inline
+  calls, and the same shared triple count before and after testing.
 - Native PDDL output, including reverse symbol maps, reaches the client.
   Execution readiness correctly remains false with existing unencoded native
   policies/invariants; the adapter does not substitute a legacy stub verdict.
