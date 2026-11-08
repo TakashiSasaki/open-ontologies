@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Fabio Rovai
+// Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
 // SPDX-License-Identifier: MIT
 
 //! Bi-temporal facts: when something was true, and when we learned it.
@@ -545,7 +546,7 @@ fn described_pattern() -> String {
 /// is one query with no DISTINCT and no ORDER BY: both would force the whole
 /// result to be materialised before the LIMIT could apply, and the answer here
 /// is a boolean that the first row settles.
-fn uses_temporal_vocabulary(graph: &GraphStore) -> anyhow::Result<bool> {
+pub(crate) fn uses_temporal_vocabulary(graph: &GraphStore) -> anyhow::Result<bool> {
     let query = format!("SELECT ?g WHERE {{ {} }} LIMIT 1", described_pattern());
     let parsed: serde_json::Value = serde_json::from_str(&graph.sparql_select_union(&query)?)?;
     Ok(parsed

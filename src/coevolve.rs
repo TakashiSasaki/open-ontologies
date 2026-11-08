@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Fabio Rovai
+// Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
 // SPDX-License-Identifier: MIT
 
 //! Combined OWL+SHACL co-evolution validator (#33, K-CAP 2025).
@@ -211,6 +212,16 @@ pub fn incremental_check(
 ) -> anyhow::Result<IncrementalReport> {
     let dep = build_dependency_graph(shapes_ttl)?;
     let aff = affected_shapes(&dep, changed_iris);
+    let no_affected = aff.affected_shapes.is_empty();
+    let skipped = r#"{"conforms":true,"reason":"no_affected_shapes"}"#;
+    // Keep the existing scope refusal for stores with temporal metadata.
+    // For ordinary stores there is no closure to compute without a shape to validate.
+    if no_affected && !crate::temporal::uses_temporal_vocabulary(graph)? {
+        return Ok(IncrementalReport {
+            affected: aff,
+            validation_for_affected: skipped.to_string(),
+        });
+    }
 
     // Materialise OWL closure into a sandbox.
     let sandbox = Arc::new(GraphStore::new());
@@ -230,8 +241,8 @@ pub fn incremental_check(
     let _ = Reasoner::run(&sandbox, profile, true)?;
 
     // If no shapes are affected, skip validation entirely.
-    let validation = if aff.affected_shapes.is_empty() {
-        r#"{"conforms":true,"reason":"no_affected_shapes"}"#.to_string()
+    let validation = if no_affected {
+        skipped.to_string()
     } else {
         // Subset the shapes Turtle to just the affected ones. For the
         // scaffold we re-run the full SHACL validation (Oxigraph's SHACL
@@ -386,7 +397,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.affected.affected_shapes.len(), 0);
-        assert!(r.validation_for_affected.contains("no_affected_shapes"));
+        assert_eq!(
+            r.validation_for_affected,
+            r#"{"conforms":true,"reason":"no_affected_shapes"}"#
+        );
+    }
+
+    #[test]
+    fn incremental_check_preserves_temporal_refusal_without_affected_shapes() {
+        let graph = Arc::new(GraphStore::new());
+        graph
+            .load_turtle(
+                r#"<urn:version> <https://open-ontologies.org/temporal#validFrom> "2026-01-01" ."#,
+                Some("urn:metadata"),
+            )
+            .unwrap();
+        let err = incremental_check(
+            &graph,
+            shapes_ttl(),
+            &["http://ex.org/Unrelated".to_string()],
+            "owl-rl",
+        )
+        .err()
+        .expect("temporal scope must still be checked");
+        assert!(err.to_string().contains("temporal scope not specified"));
     }
 
     #[test]
