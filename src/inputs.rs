@@ -1275,7 +1275,7 @@ pub struct OntoCqVerdictsListInput {
 pub struct OntoCoevolveIncrementalInput {
     pub shapes_ttl: String,
     /// IRIs that changed since the last validation (classes, properties).
-    /// Shapes whose dependencies don't intersect this set are skipped.
+    /// Direct matches are advisory; the tool evaluates the full shapes document.
     pub changed_iris: Vec<String>,
     #[serde(default)]
     pub profile: Option<String>,

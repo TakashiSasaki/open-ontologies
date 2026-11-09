@@ -294,6 +294,19 @@ impl GraphStore {
         f(&tx)
     }
 
+    /// Restore a private dataset, including names that have no quads.
+    pub(crate) fn from_snapshot(
+        nquads: &str,
+        names: impl IntoIterator<Item = NamedOrBlankNode>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let graph = Self::new();
+        graph.load_nquads(nquads)?;
+        for name in names {
+            graph.store.insert_named_graph(&name)?;
+        }
+        Ok(Arc::new(graph))
+    }
+
     /// Policy configuration is held under SQLite BEGIN IMMEDIATE while the
     /// RDF transaction is staged, authorized against its committed pre-state,
     /// and committed. The SQLite transaction only reads and rolls back on drop;

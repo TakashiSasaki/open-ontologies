@@ -2084,7 +2084,15 @@ fn main() -> anyhow::Result<()> {
     // overflows in debug builds, so run on a thread with an explicit 8 MiB.
     std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
-        .spawn(async_main)?
+        .spawn(|| {
+            let mut args = std::env::args_os().skip(1);
+            if args.next().is_some_and(|arg| arg == open_ontologies::coevolve::WORKER_ARG)
+                && args.next().is_none()
+            {
+                return open_ontologies::coevolve::run_worker_stdio();
+            }
+            async_main()
+        })?
         .join()
         .expect("main thread panicked")
 }

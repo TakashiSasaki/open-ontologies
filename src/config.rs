@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 #[derive(Debug, Deserialize)]
@@ -499,7 +499,7 @@ impl Default for MonitorConfig {
 }
 
 /// `[reasoner]` — RDFS / OWL-RL fixpoint and DL tableaux limits.
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(default)]
 pub struct ReasonerConfig {
     /// Tableaux DL reasoner: max recursion depth before giving up. Default 100.

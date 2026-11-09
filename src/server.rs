@@ -1783,14 +1783,14 @@ impl OpenOntologiesServer {
         }
     }
 
-    #[tool(name = "onto_owl_shacl_coevolve_incremental", description = "Incremental coevolve check (#33 follow-on, K-CAP 2025). Given a list of IRIs that changed since the last validation, identify which SHACL shapes are affected (via the shape→OWL dependency graph) and skip SHACL validation entirely when no shape's dependencies overlap. Returns the affected-shapes report plus validation output (or 'no_affected_shapes' sentinel when nothing fires).")]
-    async fn onto_owl_shacl_coevolve_incremental(&self, Parameters(input): Parameters<OntoCoevolveIncrementalInput>) -> String {
-        let profile = input.profile.unwrap_or_else(|| "owl-rl".to_string());
-        match crate::coevolve::incremental_check(&self.graph, &input.shapes_ttl, &input.changed_iris, &profile) {
-            Ok(r) => serde_json::to_string(&r)
-                .unwrap_or_else(|e| Self::err_json(format!("serialization: {}", e))),
-            Err(e) => Self::err_json(e),
-        }
+    #[tool(name = "onto_owl_shacl_coevolve_incremental", description = "Validate the full SHACL shapes document after OWL inference on a private dataset snapshot. changed_iris identifies advisory direct dependency matches; indirect impacts require full validation. validation_scope and complete describe the result in validation_for_affected. Empty shapes yield no verdict. The 20-second deadline and the shape, dataset and result size limits can yield an incomplete tool error. This tool reads the shared dataset without changing it.")]
+    async fn onto_owl_shacl_coevolve_incremental(
+        &self,
+        Parameters(input): Parameters<OntoCoevolveIncrementalInput>,
+        context: RequestContext<RoleServer>,
+    ) -> String {
+        let report = crate::coevolve::bounded_incremental_check(self.graph.clone(), input, context.ct).await;
+        serde_json::to_string(&report).unwrap_or_else(|e| Self::err_json(format!("serialization: {}", e)))
     }
 
     #[tool(name = "onto_owl_shacl_coevolve_check", description = "Combined OWL+SHACL validation (#33, K-CAP 2025). Materialises OWL-RL entailments into a sandbox copy of the loaded graph, then runs SHACL validation against the closure. Returns both the pre-reasoning and post-reasoning conformance verdicts plus the count of triples the reasoner added. Catches SHACL constraints that pass against the raw ABox but fail after inference (e.g. instances that inherit a parent class via rdfs:subClassOf and then violate a parent-class shape). Original graph is NOT mutated.")]

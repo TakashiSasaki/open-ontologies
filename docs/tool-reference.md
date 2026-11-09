@@ -151,7 +151,7 @@ it withheld.
 | `onto_monitor_clear` | Clear the monitor blocked flag, allowing apply operations to proceed. |
 | `onto_ossie_import` | Compile an Apache Ossie (incubating, formerly Open Semantic Interchange) ontology document into OWL 2 DL + SHACL, and optionally load it into the active store so every other tool here works on it. |
 | `onto_owl_shacl_coevolve_check` | Combined OWL+SHACL validation (#33, K-CAP 2025). |
-| `onto_owl_shacl_coevolve_incremental` | Incremental coevolve check (#33 follow-on, K-CAP 2025). |
+| `onto_owl_shacl_coevolve_incremental` | Validate all supplied SHACL shapes after OWL inference in a bounded worker, with advisory direct dependency matches. |
 | `onto_pack` | Write the loaded graph, its verification evidence and, optionally, its derivation certificate to a portable, versioned pack: sorted N-Triples plus a manifest (name, version, counts, timestamp, sha256, the lint/enforce results recorded at pack time, and a content_sha256 covering the graph AND the certificate together). Pass `certificate_dir` to carry the proof. |
 | `onto_plan` | Terraform-style plan: diff current store against proposed Turtle. |
 | `onto_plan_classical` | Invoke Fast Downward as a subprocess on a precompiled PDDL domain + problem (#50). |

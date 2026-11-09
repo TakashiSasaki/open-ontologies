@@ -26,8 +26,14 @@ use crate::graph::GraphStore;
 use crate::reason::Reasoner;
 use crate::shacl::ShaclValidator;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+mod worker;
+pub(crate) use worker::bounded_incremental_check;
+#[doc(hidden)]
+pub use worker::{WORKER_ARG, run_worker_stdio};
 
 /// Report from a co-evolve check.
 #[derive(Clone, Debug, Serialize)]
@@ -82,13 +88,10 @@ pub fn coevolve_check(
     })
 }
 
-// ─── Incremental dependency-graph validation (#33 follow-on) ───────────────
+// ─── Direct dependency diagnostics (#33 follow-on) ─────────────────────────
 //
-// Per the K-CAP 2025 paper: when an OWL ontology evolves, re-running every
-// SHACL shape against the full closure is wasteful. The shape-OWL dependency
-// graph maps each shape to the OWL classes/properties it references, so
-// when a delta touches a subset of those references, only the affected
-// shapes need revalidation.
+// A direct shape-to-IRI index can explain overlap with a change list. It
+// cannot prove the impact of a removal or an indirect OWL consequence.
 
 /// One shape's parsed references — the classes and properties it depends on.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -105,7 +108,7 @@ pub struct DependencyGraph {
     pub shapes: Vec<ShapeDependencies>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct AffectedShapesReport {
     pub changed_iri_count: usize,
     pub total_shapes: usize,
@@ -195,67 +198,133 @@ pub fn affected_shapes(graph: &DependencyGraph, changed_iris: &[String]) -> Affe
     }
 }
 
-/// Incremental coevolve check: revalidate only shapes whose dependencies
-/// intersect `changed_iris`. Returns the validation result and the
-/// affected/skipped list.
-#[derive(Clone, Debug, Serialize)]
+/// Full validation with a separate, advisory report of direct dependencies.
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct IncrementalReport {
     pub affected: AffectedShapesReport,
     pub validation_for_affected: String,
+    pub validation_scope: ValidationScope,
+    pub complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ValidationScope {
+    AllShapes,
+    None,
+}
+
+impl IncrementalReport {
+    fn without_verdict(changed_iri_count: usize, scope: ValidationScope, reason: &str) -> Self {
+        Self {
+            affected: AffectedShapesReport {
+                changed_iri_count,
+                ..Default::default()
+            },
+            validation_for_affected: json!({"conforms": null, "reason": reason}).to_string(),
+            validation_scope: scope,
+            complete: false,
+            error: None,
+            error_code: None,
+        }
+    }
+
+    fn failed(changed_iri_count: usize, code: &str, message: impl Into<String>) -> Self {
+        let mut report = Self::without_verdict(changed_iri_count, ValidationScope::AllShapes, code);
+        report.error_code = Some(code.to_owned());
+        report.error = Some(message.into());
+        report
+    }
+}
+
+fn shapes_empty(shapes_ttl: &str) -> anyhow::Result<bool> {
+    use oxigraph::io::{RdfFormat, RdfParser};
+
+    let first = RdfParser::from_format(RdfFormat::Turtle)
+        .for_reader(shapes_ttl.as_bytes())
+        .next()
+        .transpose()?;
+    Ok(first.is_none())
+}
+
+fn no_shapes(
+    graph: &Arc<GraphStore>,
+    changed_iri_count: usize,
+) -> anyhow::Result<IncrementalReport> {
+    crate::temporal::resolve(graph, &crate::temporal::ScopeRequest::Unscoped)?;
+    Ok(IncrementalReport::without_verdict(
+        changed_iri_count,
+        ValidationScope::None,
+        "no_shapes",
+    ))
+}
+
+fn closure_complete(report: &serde_json::Value) -> bool {
+    if report["profile_used"] == "owl-dl" {
+        report["complete"] == true
+    } else {
+        report["fixpoint_reached"] == true
+            && report["skipped_unserialisable"].as_u64().unwrap_or(0) == 0
+    }
+}
+
+// The sandbox is owned by this call. Timing hooks are used by the MCP worker
+// supervisor to identify the active phase if the process has to be stopped.
+fn validate_snapshot(
+    sandbox: &Arc<GraphStore>,
+    shapes_ttl: &str,
+    changed_iris: &[String],
+    profile: &str,
+    mut stage: impl FnMut(worker::Stage) -> anyhow::Result<()>,
+) -> anyhow::Result<IncrementalReport> {
+    let dependencies = build_dependency_graph(shapes_ttl)?;
+    let mut affected = affected_shapes(&dependencies, changed_iris);
+    affected.skipped_shapes.clear();
+    stage(worker::Stage::Reasoning)?;
+    let reasoning: serde_json::Value =
+        serde_json::from_str(&Reasoner::run(sandbox, profile, true)?)?;
+    if !closure_complete(&reasoning) {
+        let mut report = IncrementalReport::failed(
+            changed_iris.len(),
+            "coevolve_incomplete",
+            "The selected reasoner did not complete its materialized closure.",
+        );
+        report.affected = affected;
+        return Ok(report);
+    }
+
+    stage(worker::Stage::Shacl)?;
+    let validation = ShaclValidator::report_scoped(
+        sandbox,
+        shapes_ttl,
+        &crate::temporal::ScopeRequest::Unscoped,
+    )?;
+    Ok(IncrementalReport {
+        affected,
+        validation_for_affected: validation.to_json_string(),
+        validation_scope: ValidationScope::AllShapes,
+        complete: validation.conforms().is_some(),
+        error: None,
+        error_code: None,
+    })
+}
+
+/// In-process library entry point. The MCP server adds a bounded subprocess.
 pub fn incremental_check(
     graph: &Arc<GraphStore>,
     shapes_ttl: &str,
     changed_iris: &[String],
     profile: &str,
 ) -> anyhow::Result<IncrementalReport> {
-    let dep = build_dependency_graph(shapes_ttl)?;
-    let aff = affected_shapes(&dep, changed_iris);
-    let no_affected = aff.affected_shapes.is_empty();
-    let skipped = r#"{"conforms":true,"reason":"no_affected_shapes"}"#;
-    // Keep the existing scope refusal for stores with temporal metadata.
-    // For ordinary stores there is no closure to compute without a shape to validate.
-    if no_affected && !crate::temporal::uses_temporal_vocabulary(graph)? {
-        return Ok(IncrementalReport {
-            affected: aff,
-            validation_for_affected: skipped.to_string(),
-        });
+    if shapes_empty(shapes_ttl)? {
+        return no_shapes(graph, changed_iris.len());
     }
-
-    // Materialise OWL closure into a sandbox.
-    let sandbox = Arc::new(GraphStore::new());
-    let triples = graph.all_triples()?;
-    if !triples.is_empty() {
-        let mut nt = String::with_capacity(triples.len() * 64);
-        for (s, p, o) in &triples {
-            nt.push_str(s);
-            nt.push(' ');
-            nt.push_str(p);
-            nt.push(' ');
-            nt.push_str(o);
-            nt.push_str(" .\n");
-        }
-        sandbox.load_turtle(&nt, None)?;
-    }
-    let _ = Reasoner::run(&sandbox, profile, true)?;
-
-    // If no shapes are affected, skip validation entirely.
-    let validation = if no_affected {
-        skipped.to_string()
-    } else {
-        // Subset the shapes Turtle to just the affected ones. For the
-        // scaffold we re-run the full SHACL validation (Oxigraph's SHACL
-        // engine doesn't expose per-shape evaluation directly), but the
-        // call is skipped entirely when affected_shapes is empty — which
-        // is the actual speedup the K-CAP paper measures.
-        ShaclValidator::validate(&sandbox, shapes_ttl)?
-    };
-
-    Ok(IncrementalReport {
-        affected: aff,
-        validation_for_affected: validation,
-    })
+    let sandbox = graph.with_read_transaction(GraphStore::transaction_copy)?;
+    validate_snapshot(&sandbox, shapes_ttl, changed_iris, profile, |_| Ok(()))
 }
 
 #[cfg(test)]
@@ -376,51 +445,119 @@ mod tests {
     }
 
     #[test]
-    fn incremental_check_skips_validation_when_nothing_affected() {
+    fn empty_shapes_return_no_verdict() {
         let graph = Arc::new(GraphStore::new());
-        graph
-            .load_turtle(
-                r#"
-                @prefix owl: <http://www.w3.org/2002/07/owl#> .
-                @prefix ex: <http://ex.org/> .
-                ex:Animal a owl:Class .
-                ex:Vehicle a owl:Class .
-            "#,
-                None,
-            )
-            .unwrap();
         let r = incremental_check(
             &graph,
-            shapes_ttl(),
+            "# Empty shapes document",
             &["http://ex.org/Unrelated".to_string()],
             "owl-rl",
         )
         .unwrap();
-        assert_eq!(r.affected.affected_shapes.len(), 0);
+        assert_eq!(r.validation_scope, ValidationScope::None);
+        assert!(!r.complete);
+        assert!(r.error.is_none());
         assert_eq!(
-            r.validation_for_affected,
-            r#"{"conforms":true,"reason":"no_affected_shapes"}"#
+            serde_json::from_str::<serde_json::Value>(&r.validation_for_affected).unwrap(),
+            json!({"conforms": null, "reason": "no_shapes"})
         );
     }
 
     #[test]
-    fn incremental_check_preserves_temporal_refusal_without_affected_shapes() {
+    fn temporal_guard_applies_with_and_without_shapes() {
+        let version = r#"<urn:version> <https://open-ontologies.org/temporal#validFrom> "2026-01-01""#;
+        for (statement, expected) in [
+            (format!("{version} ."), "temporal scope not specified"),
+            (format!("{version} <urn:metadata> ."), "temporal description out of reach"),
+        ] {
+            let graph = GraphStore::from_snapshot(&statement, []).unwrap();
+            for shapes in ["", shapes_ttl()] {
+                let err = incremental_check(&graph, shapes, &[], "owl-rl")
+                    .expect_err("temporal scope must still be checked");
+                assert!(err.to_string().contains(expected), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn direct_dependency_miss_cannot_hide_a_violation() {
         let graph = Arc::new(GraphStore::new());
         graph
             .load_turtle(
-                r#"<urn:version> <https://open-ontologies.org/temporal#validFrom> "2026-01-01" ."#,
-                Some("urn:metadata"),
+                r#"
+            @prefix ex: <urn:test:> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            ex:n ex:trigger "present" .
+            ex:Child rdfs:subClassOf ex:Parent . ex:child a ex:Child .
+        "#,
+                None,
             )
             .unwrap();
-        let err = incremental_check(
-            &graph,
-            shapes_ttl(),
-            &["http://ex.org/Unrelated".to_string()],
-            "owl-rl",
-        )
-        .err()
-        .expect("temporal scope must still be checked");
-        assert!(err.to_string().contains("temporal scope not specified"));
+        for (target, change) in [
+            ("sh:targetSubjectsOf <urn:test:trigger>", "urn:test:trigger"),
+            ("sh:targetClass <urn:test:Parent>", "urn:test:Child"),
+        ] {
+            let shapes = format!(
+                r#"
+                @prefix sh: <http://www.w3.org/ns/shacl#> .
+                <urn:test:shape> a sh:NodeShape ; {target} ;
+                    sh:property [ sh:path <urn:test:missing> ; sh:minCount 1 ] .
+            "#
+            );
+            let r = incremental_check(&graph, &shapes, &[change.to_string()], "rdfs").unwrap();
+            let v: serde_json::Value = serde_json::from_str(&r.validation_for_affected).unwrap();
+            assert_eq!(r.validation_scope, ValidationScope::AllShapes);
+            assert!(r.complete);
+            assert!(r.affected.affected_shapes.is_empty());
+            assert!(r.affected.skipped_shapes.is_empty());
+            assert_eq!(v["conforms"], false);
+            assert_eq!(v["violation_count"], 1);
+        }
+    }
+
+    #[test]
+    fn full_validation_labels_shapes_outside_direct_matches() {
+        let graph = Arc::new(GraphStore::new());
+        graph
+            .load_turtle(
+                r#"
+            @prefix ex: <urn:test:> .
+            ex:a a ex:A ; ex:required "present" .
+            ex:b a ex:B .
+        "#,
+                None,
+            )
+            .unwrap();
+        let shapes = r#"
+            @prefix ex: <urn:test:> .
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            ex:a_shape a sh:NodeShape ; sh:targetClass ex:A ;
+                sh:property [ sh:path ex:required ; sh:minCount 1 ] .
+            ex:b_shape a sh:NodeShape ; sh:targetClass ex:B ;
+                sh:property [ sh:path ex:required ; sh:minCount 1 ] .
+        "#;
+        let r = incremental_check(&graph, shapes, &["urn:test:A".into()], "rdfs").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&r.validation_for_affected).unwrap();
+        assert!(r.complete);
+        assert_eq!(r.validation_scope, ValidationScope::AllShapes);
+        assert_eq!(r.affected.affected_shapes, ["urn:test:a_shape"]);
+        assert!(r.affected.skipped_shapes.is_empty());
+        assert_eq!(v["violations"][0]["node_shape"], "urn:test:b_shape");
+        assert_eq!(graph.triple_count(), 3);
+    }
+
+    #[test]
+    fn completion_requires_the_selected_reasoners_coverage_flag() {
+        assert!(closure_complete(
+            &json!({"profile_used": "rdfs", "fixpoint_reached": true})
+        ));
+        assert!(!closure_complete(&json!({"fixpoint_reached": false})));
+        assert!(!closure_complete(
+            &json!({"fixpoint_reached": true, "skipped_unserialisable": 1})
+        ));
+        assert!(!closure_complete(
+            &json!({"profile_used": "owl-dl", "complete": false})
+        ));
     }
 
     #[test]

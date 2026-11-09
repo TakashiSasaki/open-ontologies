@@ -89,7 +89,7 @@ fn apply_language(l: &LanguageConfig) {
     }
 }
 
-fn apply_reasoner(r: &ReasonerConfig) {
+pub(crate) fn apply_reasoner(r: &ReasonerConfig) {
     let depth = if r.tableaux_max_depth == 0 { DEFAULT_TABLEAUX_MAX_DEPTH } else { r.tableaux_max_depth };
     let nodes = if r.tableaux_max_nodes == 0 { DEFAULT_TABLEAUX_MAX_NODES } else { r.tableaux_max_nodes };
     let iters = if r.max_iterations == 0 { DEFAULT_REASONER_MAX_ITER } else { r.max_iterations };
