@@ -1288,14 +1288,18 @@ impl GraphStore {
     ///
     /// [`set_available_named_graphs`]: https://docs.rs/spareval
     pub fn sparql_select_scoped(&self, query: &str, scope: &ReadScope) -> anyhow::Result<String> {
-        match scope {
-            ReadScope::AllGraphs => self.sparql_select_union(query),
-            ReadScope::Graphs { .. } => {
-                let mut prepared = SparqlEvaluator::new().parse_query(query)?;
-                scope.apply(prepared.dataset_mut())?;
-                Self::render(prepared.on_store(&self.store).execute()?)
-            }
-        }
+        self.sparql_select_scoped_with_evaluator(query, scope, SparqlEvaluator::new())
+    }
+
+    pub(crate) fn sparql_select_scoped_with_evaluator(
+        &self,
+        query: &str,
+        scope: &ReadScope,
+        evaluator: SparqlEvaluator,
+    ) -> anyhow::Result<String> {
+        let mut prepared = evaluator.parse_query(query)?;
+        scope.apply(prepared.dataset_mut())?;
+        Self::render(prepared.on_store(&self.store).execute()?)
     }
 
     /// [`sparql_select_union_prebound`](Self::sparql_select_union_prebound),

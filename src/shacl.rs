@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::Arc;
 
+mod numeric;
+
 /// SHACL validator that checks data in a `GraphStore` against SHACL shapes.
 ///
 /// Shapes are parsed from inline Turtle into a temporary Oxigraph store.
@@ -609,7 +611,7 @@ impl ShaclValidator {
                             // which is the reported outcome.
                             checks.push((
                                 pred.clone(),
-                                format!("!COALESCE(?focus {ok} {obj}, false)"),
+                                numeric::violation("?focus", ok, obj),
                                 format!("Value is not {ok} {obj}"),
                             ));
                         }
@@ -1618,13 +1620,7 @@ impl ShaclValidator {
 
                 // sh:lessThan / sh:lessThanOrEquals compare the values of this
                 // path against the values of another property on the SAME focus
-                // node, which is why they take a predicate and not a value. A
-                // pair that cannot be ordered (comparing a string to an integer)
-                // makes the SPARQL comparison an error rather than false, and an
-                // error inside FILTER is dropped, so such a pair goes unreported
-                // instead of counting as a violation. That is the one place these
-                // two are weaker than pyshacl, and it is stated here rather than
-                // discovered later.
+                // node. SHACL also reports pairs that cannot be ordered.
                 for (key, constraint, ok_cmp) in [
                     ("lessThan", "lessThan", "<"),
                     ("lessThanOrEquals", "lessThanOrEquals", "<="),
@@ -1633,12 +1629,13 @@ impl ShaclValidator {
                         continue;
                     };
                     let other = strip_angle_brackets(other_raw);
+                    let violation = numeric::violation("?val", ok_cmp, "?otherVal");
                     let query = format!(
                         r#"SELECT DISTINCT ?focus WHERE {{
                             {focus_pattern}
                             ?focus {path_expr} ?val .
                             ?focus <{other}> ?otherVal .
-                            FILTER(!(?val {ok_cmp} ?otherVal))
+                            FILTER({violation})
                         }}"#
                     );
                     for row in &graph_sparql_select(graph, scope, &query)? {
@@ -1873,11 +1870,12 @@ impl ShaclValidator {
                 ] {
                     if let Some(bound_raw) = prop.get(key) {
                         let bound = bound_raw.trim();
+                        let violation = numeric::violation("?val", satisfy_op, bound);
                         let query = format!(
                             r#"SELECT ?focus ?val WHERE {{
                                 {focus_pattern}
                                 ?focus {path_expr} ?val .
-                                FILTER(!COALESCE(?val {satisfy_op} {bound}, false))
+                                FILTER({violation})
                             }}"#
                         );
                         let results = graph_sparql_select(graph, scope, &query)?;
@@ -2603,7 +2601,7 @@ fn graph_sparql_select(
     scope: &ReadScope,
     query: &str,
 ) -> anyhow::Result<Vec<HashMap<String, String>>> {
-    let json_str = graph.sparql_select_scoped(query, scope)?;
+    let json_str = graph.sparql_select_scoped_with_evaluator(query, scope, numeric::evaluator())?;
     let parsed: serde_json::Value = serde_json::from_str(&json_str)?;
     let mut rows = Vec::new();
     if let Some(results) = parsed["results"].as_array() {
