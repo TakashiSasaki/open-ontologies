@@ -134,8 +134,8 @@
   "full_tuple": {
     "counts": {
       "total": 120,
-      "pass": 54,
-      "fail": 23,
+      "pass": 56,
+      "fail": 21,
       "undetermined": 43,
       "error": 0
     },
@@ -151,7 +151,7 @@
       "core/node/and-002": "UNDETERMINED",
       "core/node/class-001": "PASS",
       "core/node/class-002": "PASS",
-      "core/node/class-003": "FAIL",
+      "core/node/class-003": "PASS",
       "core/node/closed-001": "UNDETERMINED",
       "core/node/closed-002": "UNDETERMINED",
       "core/node/datatype-001": "PASS",
@@ -236,7 +236,7 @@
       "core/targets/targetNode-001": "PASS",
       "core/targets/targetObjectsOf-001": "PASS",
       "core/targets/targetSubjectsOf-001": "PASS",
-      "core/targets/targetSubjectsOf-002": "FAIL",
+      "core/targets/targetSubjectsOf-002": "PASS",
       "core/validation-reports/shared": "FAIL",
       "sparql/component/optional-001": "FAIL",
       "sparql/component/propertyValidator-select-001": "FAIL",

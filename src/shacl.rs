@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Fabio Rovai
+// SPDX-FileCopyrightText: 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
 // SPDX-License-Identifier: MIT
 
 use crate::graph::{GraphStore, ReadScope};
@@ -7,7 +8,7 @@ use oxigraph::io::{RdfFormat, RdfParser};
 use oxigraph::model::{Term, Variable};
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use oxigraph::store::Store;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -240,32 +241,9 @@ impl ShaclValidator {
         }
         let mut unmatched: Vec<serde_json::Value> = Vec::new();
         let mut focus_nodes_total: u64 = 0;
-        // One row per TARGET DECLARATION, carrying the number
-        // `count_focus_nodes` returned for it. The number was already computed
-        // and only the report threw it away: `focus_nodes_total` is a sum, and
-        // a sum cannot be un-added.
-        //
-        // That matters because `conforms` is decided from the sum. A shapes
-        // graph whose load-bearing shape selects nothing gets a `true` verdict
-        // as soon as any other shape selects one node, since `nothing_matched`
-        // compares the TOTAL against zero. `unmatched_shapes` names the empty
-        // shape, so the evidence was already in the report, but a reader had
-        // to know to go and look for a key that is empty on every ordinary
-        // run. This gives every target its own number, so "which shapes
-        // actually ran" is answered by reading one field rather than by
-        // inferring it from the absence of another. Fixture A1 in
-        // `tests/adversarial_shacl_test.rs` is the attack it makes visible.
-        //
-        // Per TARGET and not per SHAPE, deliberately. A shape carrying two
-        // target declarations is walked twice by the loop below, and these
-        // rows are what the loop did. Adding them up per shape would produce a
-        // number that is not a count of distinct focus nodes, for exactly the
-        // reason `focus_nodes` is documented as inflatable further down.
-        //
-        // The verdict is NOT computed from this. `conforms` keeps SHACL's
-        // meaning, and a gate that wants to refuse a vacuous load-bearing
-        // shape needs a word of its own rather than a second writer on that
-        // field. See decision 0018.
+        // Keep counts per declaration so callers can see which targets matched.
+        // `focus_nodes` sums these counts, including any overlap between targets.
+        // See decision 0018 and tests/adversarial_shacl_test.rs.
         let mut focus_by_target: Vec<serde_json::Value> = Vec::new();
 
         // A constraint asserted on the node shape itself (`sh:closed`, a
@@ -412,32 +390,15 @@ impl ShaclValidator {
             }));
         }
 
+        let mut target_patterns_by_shape: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for (shape_term, kind, target_value) in &targets {
             let kind = *kind;
-            // A DISTINCT subquery, not a bare pattern. `sh:targetClass` compiles
-            // to `?focus rdf:type/rdfs:subClassOf* <target>`, which matches once
-            // per path, so a node typed as two subclasses of the target binds
-            // `?focus` twice and every constraint below checks it twice. The
-            // aggregate constraints hid it by grouping on `?focus`; the ones
-            // that select `?focus ?val` did not, and reported each violation
-            // once per path. Issue #168, found by a differential oracle against
-            // pySHACL.
-            //
-            // Fixed here rather than by collapsing results: SHACL 5.3.2 emits
-            // one result per solution and both implementations do, so
-            // deduplicating results would break agreement on cases where two
-            // identical results are both correct.
-            let focus_pattern = format!(
-                "{{ SELECT DISTINCT ?focus WHERE {{ {} . }} }}",
-                target_pattern(kind, target_value, "focus")
-            );
-
-            // How many nodes does this shape actually apply to? A shape whose
-            // target appears nowhere in the data evaluates every one of its
-            // constraints against the empty set and contributes no violations,
-            // which is indistinguishable in the report from a shape that checked
-            // its nodes and found them sound.
-            let focus_count = count_focus_nodes(graph, scope, &focus_pattern)?;
+            let pattern = target_pattern(kind, target_value);
+            let focus_count = count_focus_nodes(graph, scope, &pattern)?;
+            target_patterns_by_shape
+                .entry(shape_term)
+                .or_default()
+                .push(format!("{{ {pattern} }}"));
             focus_nodes_total += focus_count;
             focus_by_target.push(serde_json::json!({
                 "shape": strip_angle_brackets(shape_term),
@@ -458,19 +419,35 @@ impl ShaclValidator {
                 }
                 unmatched.push(entry);
             }
+        }
 
+        // Evaluate each shape over the union of its targets. DISTINCT removes
+        // overlap across declarations and multiple paths to a target class
+        // before constraints run. A constraint can still report multiple
+        // results for the same focus node.
+        let shape_focus: Vec<_> = target_patterns_by_shape
+            .into_iter()
+            .map(|(shape, patterns)| {
+                let union = patterns.join(" UNION ");
+                (shape, format!("{{ SELECT DISTINCT ?focus WHERE {{ {union} }} }}"), patterns.len())
+            })
+            .collect();
+
+        for (shape_term, focus_pattern, target_count) in &shape_focus {
+            let skipped_start = skipped.len();
             // 3. Find property constraints for this shape
-            let shape_iri = shape_term.clone();
+            let shape_iri = shape_term.to_string();
             // Bound into the queries below rather than spliced into their text.
             // See `query_solutions_bound`: a blank node shape spliced as
             // `_:label` is a wildcard, not a reference.
             let shape_node = match shape_iri.parse::<Term>() {
                 Ok(t) => t,
                 Err(e) => {
-                    skipped.push(serde_json::json!({
+                    let entry = serde_json::json!({
                         "shape": strip_angle_brackets(&shape_iri),
                         "reason": format!("shape term could not be read back as a term: {e}"),
-                    }));
+                    });
+                    skipped.extend(std::iter::repeat_n(entry, *target_count));
                     continue;
                 }
             };
@@ -1924,6 +1901,12 @@ impl ShaclValidator {
                     }
                 }
             }
+            // Keep the diagnostics for each declaration, even though the
+            // constraints used a shared set of focus nodes.
+            let skipped_end = skipped.len();
+            for _ in 1..*target_count {
+                skipped.extend_from_within(skipped_start..skipped_end);
+            }
         }
 
         // 5. SPARQL-based constraints (sh:sparql).
@@ -1933,8 +1916,13 @@ impl ShaclValidator {
         // A validator that reports success on rules it never ran is worse than
         // one that refuses, so every constraint here is either executed or
         // recorded in skipped_constraints, and skipping suppresses `conforms`.
+        let mut sparql_focus_seen: HashMap<_, HashSet<Term>> = shape_focus
+            .iter()
+            .filter(|(_, _, target_count)| *target_count > 1)
+            .map(|(shape, _, _)| (*shape, HashSet::new()))
+            .collect();
         for (shape_term, kind, target_value) in &targets {
-            let this_pattern = target_pattern(kind, target_value, "this");
+            let focus_pattern = target_pattern(kind, target_value);
             let shape_iri = shape_term.clone();
             let shape_node = match shape_iri.parse::<Term>() {
                 Ok(t) => t,
@@ -2010,11 +1998,11 @@ impl ShaclValidator {
             let focus_rows = graph_sparql_select(
                 graph,
                 scope,
-                &format!("SELECT ?this WHERE {{ {this_pattern} }}"),
+                &format!("SELECT DISTINCT ?focus WHERE {{ {focus_pattern} }}"),
             )?;
             let mut focus_terms: Vec<Term> = Vec::new();
             for row in &focus_rows {
-                let Some(t) = row.get("this") else { continue };
+                let Some(t) = row.get("focus") else { continue };
                 match t.parse::<Term>() {
                     Ok(term) => focus_terms.push(term),
                     Err(e) => skipped.push(serde_json::json!({
@@ -2026,9 +2014,13 @@ impl ShaclValidator {
             }
             // Store iteration order is not a contract; the report's is.
             focus_terms.sort_by_key(|t| t.to_string());
-            focus_terms.dedup();
             if focus_terms.is_empty() {
                 continue;
+            }
+            // Keep the pre-binding and constraint diagnostics per target.
+            // Execute a constraint over each of the shape's focus nodes once.
+            if let Some(seen) = sparql_focus_seen.get_mut(shape_term.as_str()) {
+                focus_terms.retain(|term| seen.insert(term.clone()));
             }
 
             for constraint in &constraints {
@@ -2188,36 +2180,8 @@ impl ShaclValidator {
         let nothing_matched = (!targets.is_empty() && focus_nodes_total == 0)
             || (targets.is_empty() && declared_any_shape);
 
-        // Deliberately NOT deduplicated, and this was measured before it was
-        // decided. One shape carrying two target declarations that select the
-        // same node does get checked twice, which inflates `violation_count`
-        // and `focus_nodes`. Collapsing identical results looked like the fix
-        // and is not: SHACL 5.3.2 emits one result per SPARQL solution, so a
-        // constraint returning several solutions for one focus node produces
-        // several results that are identical wherever the extra solution binds
-        // nothing this report carries. On the 39-shape corpus from issue #132
-        // both engines return 249 results over 245 distinct (focus node,
-        // shape) pairs, and deduplicating took this engine to 245 and broke an
-        // exact agreement.
-        //
-        // That corpus once justified the stronger claim that "pyshacl emits
-        // those too", and it does NOT hold in general. Measured on 17
-        // September 2026 over the six triples in
-        // tests/fixtures/shacl-sparql/: rdflib and this engine both return
-        // FOUR solutions for the constraint query, and pySHACL 0.40.1 emits
-        // TWO validation results from them while this engine emits four. The
-        // collapsing is in pySHACL's SHACL layer rather than in its SPARQL
-        // engine, so on identical solutions the two do not agree and this
-        // engine is the one following SHACL 5.2.1. The decision below is
-        // unchanged and one of its old reasons was wrong.
-        // tests/shacl_sparql_multiplicity_test.rs pins it.
-        //
-        // The real fix for the double-checked node is to take the union of a
-        // shape's focus nodes across its target declarations rather than to
-        // walk targets, which is a change to the evaluation loop and not to
-        // the report. Until then the inflation is a documented limitation,
-        // because a wrong count is cheaper than a validator that drops results
-        // the specification says to emit.
+        // SHACL emits one result per SPARQL solution, even if two solutions
+        // bind the same fields. See tests/shacl_sparql_multiplicity_test.rs.
         let mut report = serde_json::json!({
             "violation_count": violations.len(),
             "violations": violations,
@@ -3017,33 +2981,20 @@ fn numerals_up_to(max: &str) -> String {
     alternatives.join("|")
 }
 
-/// The SPARQL pattern selecting the focus nodes of one target, bound to `var`.
-///
-/// Note for anyone counting over the result: the class selector binds a focus
-/// node ONCE PER PATH to the target class, so a node typed two ways under one
-/// class is bound twice. Every count taken over this pattern must therefore
-/// count DISTINCT value nodes. Counting rows instead inflated maxCount into 258
-/// false violations on the investment-fund vertical, which loads a FIBO
-/// alignment supplying the extra subclass paths, and would equally have hidden
-/// a minCount breach.
-///
-/// One function, so the two passes that need focus nodes — property constraints
-/// and `sh:sparql` constraints — cannot drift apart on what a target means. That
-/// drift is not hypothetical: the two passes each had their own copy of the class
-/// selector, and a fix to one would silently have left the other behind.
+/// The SPARQL pattern selecting the focus nodes of one target.
 ///
 /// `sh:targetClass` selects SHACL instances: rdf:type followed by zero or more
 /// rdfs:subClassOf steps. The other three forms are explicit, and `sh:targetNode`
 /// uses VALUES rather than a triple pattern because it must select its node even
 /// when that node appears in no triple.
-fn target_pattern(kind: &str, value: &str, var: &str) -> String {
+fn target_pattern(kind: &str, value: &str) -> String {
     match kind {
         "class" => format!(
-            "?{var} <http://www.w3.org/1999/02/22-rdf-syntax-ns#type>/<http://www.w3.org/2000/01/rdf-schema#subClassOf>* <{value}>"
+            "?focus <http://www.w3.org/1999/02/22-rdf-syntax-ns#type>/<http://www.w3.org/2000/01/rdf-schema#subClassOf>* <{value}>"
         ),
-        "node" => format!("VALUES ?{var} {{ {value} }}"),
-        "subjectsOf" => format!("?{var} {value} ?_target_object"),
-        _ => format!("?_target_subject {value} ?{var}"),
+        "node" => format!("VALUES ?focus {{ {value} }}"),
+        "subjectsOf" => format!("?focus {value} ?_target_object"),
+        _ => format!("?_target_subject {value} ?focus"),
     }
 }
 

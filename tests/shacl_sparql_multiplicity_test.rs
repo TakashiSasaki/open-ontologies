@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Fabio Rovai
+// SPDX-FileCopyrightText: 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
 // SPDX-License-Identifier: MIT
 
 //! **A SPARQL constraint reports once per solution, and this pins which engine
@@ -59,17 +60,17 @@ fn fixture(name: &str) -> String {
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
 }
 
-fn report() -> serde_json::Value {
+fn report(shapes: &str) -> serde_json::Value {
     let graph = Arc::new(GraphStore::new());
     graph.load_turtle(&fixture("knows-data.ttl"), None).expect("data must parse");
-    let json = ShaclValidator::validate(&graph, &fixture("knows-shapes.ttl")).expect("validate");
+    let json = ShaclValidator::validate(&graph, shapes).expect("validate");
     serde_json::from_str(&json).expect("report is JSON")
 }
 
 /// Four solutions, four results. Three for `ex:alice` and one for `ex:bob`.
 #[test]
 fn a_sparql_constraint_reports_once_per_solution() {
-    let r = report();
+    let r = report(&fixture("knows-shapes.ttl"));
     assert_eq!(r["conforms"], serde_json::json!(false), "report: {r}");
     assert_eq!(
         r["violation_count"],
@@ -86,7 +87,7 @@ fn a_sparql_constraint_reports_once_per_solution() {
 /// right for the wrong reason.
 #[test]
 fn the_multiplicity_follows_the_focus_node_that_earned_it() {
-    let r = report();
+    let r = report(&fixture("knows-shapes.ttl"));
     let mut per_node: std::collections::BTreeMap<String, usize> = Default::default();
     for v in r["violations"].as_array().expect("violations is an array") {
         let f = v["focus_node"].as_str().expect("focus_node is a string").to_string();
@@ -124,5 +125,17 @@ fn the_expected_total_is_the_number_of_knows_edges_in_the_fixture() {
         "the fixture should hold four ex:knows edges, counted as {edges} predicates plus \
          {commas} comma-separated objects"
     );
-    assert_eq!(report()["violation_count"], serde_json::json!(solutions));
+    assert_eq!(report(&fixture("knows-shapes.ttl"))["violation_count"], serde_json::json!(solutions));
+}
+
+#[test]
+fn overlapping_targets_preserve_each_sparql_solution_once() {
+    let shapes = fixture("knows-shapes.ttl");
+    let overlap = shapes.replace(
+        "sh:targetClass ex:Person ;",
+        "sh:targetClass ex:Person ; sh:targetNode ex:alice ;",
+    );
+    let report_with_overlap = report(&overlap);
+    assert_eq!(report_with_overlap["focus_nodes"], 3);
+    assert_eq!(report_with_overlap["violations"], report(&shapes)["violations"]);
 }

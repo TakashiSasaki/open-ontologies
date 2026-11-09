@@ -955,8 +955,6 @@ Stated rather than discovered later.
   derivations of a premise the fixpoint recorded first depends on the same hash iteration order that
   already decides the line order of `derivations.tsv`. The contradiction itself IS stable: clashes
   are sorted on their N-Triples spelling before one is chosen.
-- **A SHACL report double-counts a node selected by two target declarations of one shape.** Both
-  `focus_nodes` and `violation_count` are affected. Collapsing identical results is not the fix:
-  SHACL emits one result per SPARQL solution, pyshacl does too, and deduplicating breaks an exact
-  agreement with it. The fix is to union a shape's focus nodes across its declarations, which is a
-  change to the evaluation loop and is not done.
+- **SHACL focus counts are per target declaration.** `focus_nodes` sums those counts and can
+  include a node more than once. The evaluator checks the union of a shape's targets.
+  `violation_count` counts individual results, including one result per SPARQL solution.
