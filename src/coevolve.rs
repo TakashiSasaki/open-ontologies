@@ -106,6 +106,9 @@ pub struct ShapeDependencies {
 #[derive(Clone, Debug, Serialize)]
 pub struct DependencyGraph {
     pub shapes: Vec<ShapeDependencies>,
+    /// Document-wide reasons why dependency-based skipping is unsafe.
+    /// An empty list is not a general completeness guarantee.
+    pub conservative_reasons: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -114,6 +117,8 @@ pub struct AffectedShapesReport {
     pub total_shapes: usize,
     pub affected_shapes: Vec<String>,
     pub skipped_shapes: Vec<String>,
+    pub requires_full_validation: bool,
+    pub conservative_reasons: BTreeSet<String>,
 }
 
 /// Build the shape→dependencies map by SPARQL-querying the shapes Turtle.
@@ -123,6 +128,22 @@ pub fn build_dependency_graph(shapes_ttl: &str) -> anyhow::Result<DependencyGrap
     let scratch = Arc::new(GraphStore::new());
     if !shapes_ttl.trim().is_empty() {
         scratch.load_turtle(shapes_ttl, None)?;
+    }
+
+    // SPARQL bodies may contain variable predicates, nested queries, paths and
+    // custom targets/validators. Do not pretend to extract all dependencies by
+    // matching query text. Conservatively invalidate the whole document, even
+    // when the executable constraint has no explicitly typed NodeShape owner.
+    let mut conservative_reasons = BTreeSet::new();
+    for (_, predicate, _) in scratch.all_triples()? {
+        if matches!(
+            predicate.as_str(),
+            "<http://www.w3.org/ns/shacl#sparql>"
+                | "<http://www.w3.org/ns/shacl#select>"
+                | "<http://www.w3.org/ns/shacl#ask>"
+        ) {
+            conservative_reasons.insert("sparql_dependencies_not_extracted".to_string());
+        }
     }
 
     // Find every NodeShape declaration + its referenced classes/paths.
@@ -171,6 +192,7 @@ pub fn build_dependency_graph(shapes_ttl: &str) -> anyhow::Result<DependencyGrap
     }
     Ok(DependencyGraph {
         shapes: map.into_values().collect(),
+        conservative_reasons,
     })
 }
 
@@ -178,13 +200,14 @@ pub fn build_dependency_graph(shapes_ttl: &str) -> anyhow::Result<DependencyGrap
 /// shapes whose validity could plausibly have been affected.
 pub fn affected_shapes(graph: &DependencyGraph, changed_iris: &[String]) -> AffectedShapesReport {
     let changed: BTreeSet<&str> = changed_iris.iter().map(|s| s.as_str()).collect();
+    let requires_full_validation = !graph.conservative_reasons.is_empty();
     let mut affected: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     for sd in &graph.shapes {
         let touched = sd.target_classes.iter().any(|c| changed.contains(c.as_str()))
             || sd.path_properties.iter().any(|p| changed.contains(p.as_str()))
             || sd.class_constraints.iter().any(|c| changed.contains(c.as_str()));
-        if touched {
+        if touched || requires_full_validation {
             affected.push(sd.shape_iri.clone());
         } else {
             skipped.push(sd.shape_iri.clone());
@@ -195,6 +218,8 @@ pub fn affected_shapes(graph: &DependencyGraph, changed_iris: &[String]) -> Affe
         total_shapes: graph.shapes.len(),
         affected_shapes: affected,
         skipped_shapes: skipped,
+        requires_full_validation,
+        conservative_reasons: graph.conservative_reasons.clone(),
     }
 }
 
@@ -558,6 +583,65 @@ mod tests {
         assert!(!closure_complete(
             &json!({"profile_used": "owl-dl", "complete": false})
         ));
+    }
+
+    #[test]
+    fn sparql_dependencies_force_validation_for_unrelated_or_empty_delta() {
+        let ttl = format!("{}\n<http://ex.org/AnimalShape> <http://www.w3.org/ns/shacl#sparql> [ <http://www.w3.org/ns/shacl#select> \"SELECT $this WHERE {{ $this <http://ex.org/token> ?v }}\" ] .", shapes_ttl());
+        let dep = build_dependency_graph(&ttl).unwrap();
+        assert!(dep.conservative_reasons.contains("sparql_dependencies_not_extracted"));
+        for delta in [vec![], vec!["http://ex.org/token".to_string()]] {
+            let report = affected_shapes(&dep, &delta);
+            assert!(report.requires_full_validation);
+            assert_eq!(report.affected_shapes.len(), 2);
+            assert!(report.skipped_shapes.is_empty());
+        }
+    }
+
+    #[test]
+    fn executable_sparql_without_typed_node_shape_is_not_safe_to_skip() {
+        for keyword in ["select", "ask", "sparql"] {
+            let ttl = format!("<urn:validator> <http://www.w3.org/ns/shacl#{keyword}> \"query\" .");
+            let dep = build_dependency_graph(&ttl).unwrap();
+            assert!(dep.shapes.is_empty());
+            assert!(affected_shapes(&dep, &[]).requires_full_validation);
+        }
+    }
+
+    #[test]
+    fn query_words_in_comments_or_literals_do_not_trigger_fallback() {
+        let ttl = format!("{}\n# sh:sparql ignored\n<urn:note> <urn:text> \"sh:select sh:ask\" .", shapes_ttl());
+        let dep = build_dependency_graph(&ttl).unwrap();
+        assert!(dep.conservative_reasons.is_empty());
+        assert!(!affected_shapes(&dep, &[]).requires_full_validation);
+    }
+
+    #[test]
+    fn incremental_sparql_violation_is_not_skipped_for_unrelated_delta() {
+        let graph = Arc::new(GraphStore::new());
+        graph.load_turtle("<urn:focus> <urn:token> 1 .", None).unwrap();
+        let shapes = r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:shape> a sh:NodeShape ; sh:targetNode <urn:focus> ;
+                sh:sparql [ sh:select "SELECT $this WHERE { $this <urn:token> ?v }" ] .
+        "#;
+        let report = incremental_check(&graph, shapes, &["urn:unrelated".into()], "rdfs").unwrap();
+        assert!(report.affected.requires_full_validation);
+        let result: serde_json::Value = serde_json::from_str(&report.validation_for_affected).unwrap();
+        assert_eq!(result["conforms"], false);
+        assert_ne!(result["reason"], "no_affected_shapes");
+    }
+
+    #[test]
+    fn incremental_untyped_sparql_document_does_not_return_skip_receipt() {
+        let graph = Arc::new(GraphStore::new());
+        let shapes = r#"<urn:validator> <http://www.w3.org/ns/shacl#ask> "ASK { ?s ?p ?o }" ."#;
+        // A checker error is also an honest non-success for this unsupported
+        // document; the dependency shortcut must never manufacture success.
+        if let Ok(report) = incremental_check(&graph, shapes, &[], "rdfs") {
+            assert!(report.affected.requires_full_validation);
+            assert!(!report.validation_for_affected.contains("no_affected_shapes"));
+        }
     }
 
     #[test]
