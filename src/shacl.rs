@@ -1941,11 +1941,12 @@ impl ShaclValidator {
                 &format!(
                     r#"
                     PREFIX sh: <http://www.w3.org/ns/shacl#>
-                    SELECT ?shape ?c ?select ?message ?severity ?deactivated WHERE {{
+                    SELECT ?shape ?c ?select ?message ?severity ?shapeSeverity ?deactivated WHERE {{
                         {} sh:sparql ?c .
                         ?c sh:select ?select .
                         OPTIONAL {{ ?c sh:message ?message }}
                         OPTIONAL {{ ?c sh:severity ?severity }}
+                        OPTIONAL {{ ?shape sh:severity ?shapeSeverity }}
                         OPTIONAL {{ ?c sh:deactivated ?deactivated }}
                     }}
                     "#,
@@ -2057,8 +2058,10 @@ impl ShaclValidator {
                     .get("message")
                     .map(|m| strip_quotes(m))
                     .unwrap_or_default();
-                let severity = constraint
-                    .get("severity")
+                // The source shape supplies sh:resultSeverity. Keep accepting
+                // the constraint-node severity when the shape omits it.
+                let severity_term = constraint.get("shapeSeverity").or_else(|| constraint.get("severity"));
+                let severity = severity_term
                     .map(|s| severity_name(s))
                     .unwrap_or_else(|| "Violation".to_string());
 
@@ -2114,7 +2117,7 @@ impl ShaclValidator {
                                     }
                                 });
                                 let rdf = RdfTerms::new(
-                                    constraint.get("severity").cloned(),
+                                    severity_term.cloned(),
                                     bound_message.cloned().or_else(|| {
                                         constraint.get("message").cloned().filter(|_| !message.is_empty())
                                     }),

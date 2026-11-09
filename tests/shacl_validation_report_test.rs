@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Fabio Rovai
+// SPDX-FileCopyrightText: 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
 // SPDX-License-Identifier: MIT
 
 //! `onto_shacl` and `shacl` write a W3C `sh:ValidationReport` graph (#318).
@@ -234,6 +235,31 @@ ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
         &s,
         r#"?x sh:resultSeverity <http://ex.org/sev#MySeverity> ; sh:resultMessage "Too old"@en"#
     ));
+}
+
+#[test]
+fn sparql_result_severity_comes_from_the_source_shape() {
+    for (shape_severity, constraint_severity, json_severity, rdf_severity) in [
+        ("sh:severity sh:Warning ;", "", "Warning", "sh:Warning"),
+        ("sh:severity ex:Review ;", "sh:severity sh:Info ;", "http://ex.org/Review", "ex:Review"),
+    ] {
+        let shapes = format!(r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            @prefix ex: <http://ex.org/> .
+            ex:S a sh:NodeShape ; sh:targetNode ex:alice ; {shape_severity}
+                sh:sparql [ {constraint_severity}
+                    sh:select "SELECT $this WHERE {{ $this <http://ex.org/home> ?home }}" ] .
+        "#);
+        let report = json_report(DATA, &shapes);
+        assert_eq!(report["conforms"], false);
+        assert_eq!(report["violation_count"], 1);
+        assert_eq!(report["violations"][0]["severity"], json_severity);
+        let graph = parsed(&rdf_report(DATA, &shapes, ReportFormat::NTriples), RdfFormat::NTriples);
+        assert!(ask(&graph, &format!(
+            "?report sh:conforms false ; sh:result ?result . \
+             ?result sh:sourceShape ex:S ; sh:resultSeverity {rdf_severity}"
+        )));
+    }
 }
 
 /// #334, W3C `core/misc/severity-002`. The JSON `severity` was `sh:severity`
