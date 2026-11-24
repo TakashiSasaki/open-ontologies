@@ -68,7 +68,8 @@
     },
     "onto_communities": {
       "input_schema_sha256": [
-        "8c0eeb2f3541f07618d41f59cea3d9010c340d92524b701959cf2b31e5db92bd"
+        "8c0eeb2f3541f07618d41f59cea3d9010c340d92524b701959cf2b31e5db92bd",
+        "4bc3a058f8020d1fcc13cc1067d40397e01eef26128f69d355260640f18d2a11"
       ],
       "readOnlyHint": true
     },

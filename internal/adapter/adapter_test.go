@@ -29,6 +29,28 @@ func TestClassIRINormalization(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadRejectsConflictingSources(t *testing.T) {
+	args := object{"path": marshal("/data/test.ttl"), "turtle": marshal("<urn:s> a <urn:C> .")}
+	if !needsAdaptation("onto_load", args) {
+		t.Fatal("conflicting load would be forwarded to the native writer")
+	}
+	a := &Adapter{}
+	result, err := a.adapt(context.Background(), nil, "onto_load", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := payload(result); err == nil {
+		t.Fatal("conflicting load was accepted")
+	}
+	for _, key := range []string{"path", "turtle"} {
+		single := clone(args)
+		single[key] = marshal(nil)
+		if needsAdaptation("onto_load", single) {
+			t.Fatalf("ordinary load with null %s was intercepted", key)
+		}
+	}
+}
 func TestSchemaOverlayDoesNotRoundOrChangeUnrelatedTools(t *testing.T) {
 	original := marshal(map[string]any{"tools": []object{
 		{"name": marshal("onto_ingest"), "inputSchema": json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"limit":{"minimum":9007199254740993}},"required":["path"]}`)},

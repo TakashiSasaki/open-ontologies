@@ -201,7 +201,12 @@ func needsAdaptation(name string, args object) bool {
 	if name == "onto_defects" || name == "onto_classify_el" || name == "onto_align" {
 		return true
 	}
-	return (name == "onto_convert" && (supplied(args, "inline_content") || supplied(args, "from"))) || auditedTools[name] || name == "onto_dl_check" || name == "onto_dl_explain" || (scopedTools[name] && supplied(args, "ontology_turtle")) || (name == "onto_ingest" && (supplied(args, "inline_data") || boolean(args, "dry_run"))) || (name == "onto_diff" && (supplied(args, "old_content") || supplied(args, "new_content")))
+	return (name == "onto_load" && supplied(args, "path") && supplied(args, "turtle")) ||
+		(name == "onto_convert" && (supplied(args, "inline_content") || supplied(args, "from"))) ||
+		auditedTools[name] || name == "onto_dl_check" || name == "onto_dl_explain" ||
+		(scopedTools[name] && supplied(args, "ontology_turtle")) ||
+		(name == "onto_ingest" && (supplied(args, "inline_data") || boolean(args, "dry_run"))) ||
+		(name == "onto_diff" && (supplied(args, "old_content") || supplied(args, "new_content")))
 }
 
 func (a *Adapter) withWorker(ctx context.Context, fn func(*worker) (json.RawMessage, error)) (json.RawMessage, error) {
@@ -227,6 +232,12 @@ func (a *Adapter) withWorker(ctx context.Context, fn func(*worker) (json.RawMess
 }
 func (a *Adapter) adapt(ctx context.Context, h http.Header, name string, args object) (json.RawMessage, error) {
 	args = clone(args)
+	if name == "onto_load" {
+		return jsonTool(object{
+			"error":      marshal("Supply exactly one of path (replaces the active dataset) or turtle (adds to the current store)."),
+			"error_code": marshal("invalid_arguments"),
+		}), nil
+	}
 	if name == "onto_defects" {
 		return a.defects(ctx, h, args)
 	}
@@ -256,7 +267,13 @@ func (a *Adapter) adapt(ctx context.Context, h http.Header, name string, args ob
 		}
 	}
 	if scopedTools[name] && supplied(args, "ontology_turtle") {
-		turtle := str(args, "ontology_turtle")
+		var turtle string
+		if err := json.Unmarshal(args["ontology_turtle"], &turtle); err != nil {
+			return jsonTool(object{
+				"error":      marshal("ontology_turtle must be a string"),
+				"error_code": marshal("invalid_arguments"),
+			}), nil
+		}
 		if len(turtle) > maxInline {
 			return nil, errors.New("ontology_turtle exceeds 1 MiB")
 		}

@@ -9,7 +9,7 @@ import (
 	"unicode"
 )
 
-var scopedTools = map[string]bool{"onto_reason": true, "onto_defects": true, "onto_classify_el": true, "onto_dl_check": true, "onto_dl_explain": true, "onto_justify": true, "onto_shacl": true}
+var scopedTools = map[string]bool{"onto_reason": true, "onto_defects": true, "onto_classify_el": true, "onto_dl_check": true, "onto_dl_explain": true, "onto_justify": true, "onto_shacl": true, "onto_communities": true}
 
 func normalizeIRI(s string) (string, error) {
 	s = strings.TrimSpace(s)
@@ -43,6 +43,10 @@ func overlayCatalog(raw json.RawMessage) (json.RawMessage, error) {
 			return nil, errors.New("upstream now supplies onto_action_info; review the adapter before upgrading")
 		}
 		switch name {
+		case "onto_load":
+			tool["description"] = marshal("Supply exactly one of path or turtle. Loading a server-side file replaces the active dataset and uses the compile cache. Loading inline Turtle adds triples to the current store. " + str(tool, "description"))
+		case "onto_communities":
+			tool["description"] = marshal(str(tool, "description") + " Supply ontology_turtle to analyze only that document in a private worker. Omit it to analyze the loaded graph.")
 		case "onto_classify_el":
 			tool["description"] = marshal("Classify OWL 2 EL in a bounded private native worker. Supply ontology_turtle or an exact graph_iri; otherwise snapshot all graphs. Snapshots are limited to 10,000 rows/4 MiB. max_seconds is 1–20, default 15, including queue/snapshot/worker time. Oversized/deadline failures return isError=true and complete=false. Native complete/incompleteness are preserved; analysis_complete only means the selected-dataset computation finished. External graph dependencies are not automatically included.")
 		case "onto_align":

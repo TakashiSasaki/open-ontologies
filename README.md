@@ -35,11 +35,12 @@ MCP adapter or change existing MCP access restrictions. See
 
 | Tool | Added behavior |
 | --- | --- |
+| `onto_load` | Rejects simultaneous `path` and `turtle` before forwarding a write. The native file mode replaces the active dataset; inline Turtle adds triples. |
 | `onto_convert` | `inline_content` plus source format hint `from` and target `to`. Seven RDF/OWL source formats, direct content output, native OFN loss reports, isolated worker. Existing server path/output calls stay native. |
 | `onto_ingest` | `inline_data` with `format` (`csv`, `json`, `ndjson`, `xml`, `yaml`); `dry_run` in a private worker. Normal inline writes publish generated RDF once through upstream `onto_load`. |
 | `onto_diff` | `old_content` / `new_content` Turtle; exactly one inline content or server path per side. Existing file/file calls pass through unchanged. |
 | `onto_dl_check`, `onto_dl_explain` | Full absolute class IRIs with or without angle brackets. CURIE prefixes are not expanded. |
-| `onto_reason`, `onto_defects`, `onto_dl_check`, `onto_dl_explain`, `onto_justify`, `onto_shacl` | Optional `ontology_turtle` in a fresh process. Successful JSON objects include `execution_scope: request` and `persistent_store_modified: false`. Non-JSON reports stay unchanged. |
+| `onto_reason`, `onto_defects`, `onto_dl_check`, `onto_dl_explain`, `onto_justify`, `onto_shacl`, `onto_communities` | Optional `ontology_turtle` in a fresh process. Successful JSON objects include `execution_scope: request` and `persistent_store_modified: false`. Non-JSON reports stay unchanged. |
 | `onto_policy_check` | Validate absolute IRIs and bind whole RDF terms in `{target}` or `<{target}>` templates. Invalid inputs/templates and query errors return `indeterminate`, `isError: true`. Valid rules retain deny-overrides/default-allow semantics. Advisory only. |
 | `onto_shacl_check` | Check declarations referenced by all shapes, independent of target form, including nested shapes and property paths. Preserve native bound/parse checks; report incomplete discovery/path checks. This is not full SHACL data validation. |
 | `onto_action_info` (new) | Inspect action parameters, preconditions, effects and outcomes through a fixed read-only SQLite snapshot. Includes private-simulation and live IRI-binding compatibility diagnostics. |

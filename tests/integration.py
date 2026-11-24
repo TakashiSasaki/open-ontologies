@@ -73,6 +73,16 @@ def run(args):
         p=call(c,'onto_diff',{'old_path':None,'new_path':None,'old_content':old,'new_content':new});assert p['added']==1 and p['removed']==0
         p=call(c,'onto_diff',{'old_content':'[] a <urn:C> .','new_content':'[] a <urn:C> .'});assert p['added']==0 and p['removed']==0
         checks.append('inline_diff_and_blank_nodes')
+        community_schema = next(t['inputSchema']['properties'] for t in tools if t['name']=='onto_communities')
+        assert 'ontology_turtle' in community_schema
+        graph = '<urn:adapter:private:a> <urn:adapter:edge> <urn:adapter:private:b> .'
+        p = call(c, 'onto_communities', {'ontology_turtle': graph, 'min_size': 1})
+        assert p['execution_scope'] == 'request' and p['persistent_store_modified'] is False
+        assert {m['iri'] for group in p['communities'] for m in group['members']} == {
+            'urn:adapter:private:a', 'urn:adapter:private:b'}
+        call(c, 'onto_communities', {'ontology_turtle': 123}, error=True)
+        call(c, 'onto_communities', {'ontology_turtle': 'not turtle !'}, error=True)
+        checks.append('private_communities_and_invalid_input')
         errors=[('onto_ingest',{'inline_data':'[]'}),('onto_ingest',{'inline_data':'[broken','format':'json','dry_run':True}),('onto_ingest',{'path':'/data/data.json','inline_data':'[]','format':'json'}),('onto_ingest',{'inline_data':'binary','format':'xlsx'}),('onto_diff',{'old_content':'<#relative> a <urn:C> .','new_content':old}),('onto_diff',{'old_path':'/data/a.ttl','old_content':old,'new_content':new}),('onto_reason',{'ontology_turtle':ONTOLOGY,'certificate_dir':'/data/not-created'}),('onto_justify',{'ontology_turtle':ONTOLOGY,'certificate_dir':'/data/not-created'}),('onto_defects',{'ontology_turtle':'x'*(1024*1024+1)})]
         for name,params in errors:call(c,name,params,error=True)
         checks.append('invalid_ambiguous_oversized_and_file_output_rejected')
@@ -86,6 +96,10 @@ def run(args):
         checks.append('16_concurrent_private_calls')
         after=call(c,'onto_status',{});assert before['triples_loaded']==after['triples_loaded']
         if args.allow_qa_writes:
+            before_conflict = call(c, 'onto_status', {})['triples_loaded']
+            call(c, 'onto_load', {'path': '/data/a.ttl', 'turtle': '<urn:conflict:a> a <urn:conflict:C> .'}, error=True)
+            assert call(c, 'onto_status', {})['triples_loaded'] == before_conflict
+            checks.append('conflicting_load_sources_are_rejected_before_write')
             data='[{"id":1,"name":"Ada"}]'
             namespace='https://example.org/adapter-written/'+uuid.uuid4().hex+'/'
             p=call(c,'onto_ingest',{'inline_data':data,'format':'json','base_iri':namespace,'provenance':True})
