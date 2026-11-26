@@ -18,6 +18,9 @@
   const fallbackError = (error) => error instanceof TypeError ? "ネットワークに接続できません。接続後に再実行してください。" : error.message;
   function element(tag, text) { const node = document.createElement(tag); node.textContent = text; return node; }
   const exploreURL = (params) => "/explore/?" + new URLSearchParams(params);
+  // Separate namespaces in the DCMI namespace policy.
+  const dcElements = "http://purl.org/dc/elements/1.1/";
+  const dcTerms = "http://purl.org/dc/terms/";
   const names = new Map([
     ["https://spec.edmcouncil.org/fibo/ontology/", "FIBO"],
     ["http://purl.obolibrary.org/obo/BFO_", "BFO"],
@@ -28,8 +31,14 @@
     ["http://www.w3.org/2000/01/rdf-schema#", "RDF Schema"],
     ["http://www.w3.org/ns/sosa/", "SOSA"],
     ["https://saref.etsi.org/core/", "SAREF"],
+    [dcElements, "Dublin Core Elements 1.1"],
+    [dcTerms, "DCMI Metadata Terms"],
     ["http://www.co-ode.org/ontologies/pizza/pizza.owl#", "Pizza Ontology"],
     ["http://www.co-ode.org/ontologies/pizza", "Pizza Ontology"],
+  ]);
+  const vocabularyAliases = new Map([
+    [dcElements, "ダブリンコア dc:"],
+    [dcTerms, "ダブリンコア Dublin Core dcterms:"],
   ]);
   const shortName = (iri) => names.get(iri) || iri.replace(/[#/:]+$/, "").split(/[#/:]/).pop() || iri;
 
@@ -54,7 +63,7 @@
     function renderVocabulary() {
       const query = filter.value.trim().toLowerCase();
       const matching = snapshot.vocabularies.filter(({ namespace }) =>
-        `${shortName(namespace)} ${namespace}`.toLowerCase().includes(query));
+        `${shortName(namespace)} ${namespace} ${vocabularyAliases.get(namespace) || ""}`.toLowerCase().includes(query));
       const visible = expanded || query ? matching : matching.slice(0, pageSize);
       const focus = table.contains(document.activeElement) ? document.activeElement.href : null;
       table.replaceChildren(...visible.map((group) => {

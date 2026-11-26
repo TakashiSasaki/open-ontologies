@@ -39,6 +39,17 @@ def main():
         expect(page.locator('#vocabulary-rows tr').first).to_be_visible()
         expect(page.locator('#ontology-list li').first).to_be_visible()
         page.screenshot(path=args.output / 'desktop-catalog.png', full_page=True)
+        page.locator('#vocabulary-filter').fill('ダブリンコア')
+        dublin_core = page.locator('#vocabulary-rows').get_by_role('link', name='Dublin Core Elements 1.1', exact=True)
+        dcmi_terms = page.locator('#vocabulary-rows').get_by_role('link', name='DCMI Metadata Terms', exact=True)
+        expect(dublin_core).to_be_visible()
+        expect(dcmi_terms).to_be_visible()
+        assert parse_qs(urlsplit(dcmi_terms.get_attribute('href')).query)['namespace'] == ['http://purl.org/dc/terms/']
+        dublin_core.click()
+        assert parse_qs(urlsplit(page.url).query)['namespace'] == ['http://purl.org/dc/elements/1.1/']
+        expect(page.locator('#browse-scope-name')).to_have_text('Dublin Core Elements 1.1')
+        expect(page.locator('#resource-list li').first).to_be_visible(timeout=15000)
+        page.goto(origin + '/', wait_until='networkidle')
         page.locator('#vocabulary-filter').fill('FIBO')
         expect(page.locator('#vocabulary-rows tr')).to_have_count(1)
         group = page.locator('#vocabulary-rows tr').first
@@ -217,7 +228,7 @@ def main():
         context.set_offline(False)
         assert not any(path.startswith(('/mcp','/api','/health')) for _,path in requests)
         assert not errors,errors
-        result={'browser':browser.version,'live_search_detail_pagination':'passed','scoped_foaf_to_full_graph':'passed','private_inference_conversion_download':'passed',
+        result={'browser':browser.version,'live_search_detail_pagination':'passed','dublin_core_names_and_links':'passed','scoped_foaf_to_full_graph':'passed','private_inference_conversion_download':'passed',
                 'invalid_input_cancel_and_failure':'passed','local_file_requires_submit':'passed','mobile_widths':[360,390,768],
                 'api_results_cached':False,'offline':'passed','page_errors':errors}
         browser.close()
