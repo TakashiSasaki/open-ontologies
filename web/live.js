@@ -40,7 +40,15 @@
     [dcElements, "ダブリンコア dc:"],
     [dcTerms, "ダブリンコア Dublin Core dcterms:"],
   ]);
-  const shortName = (iri) => names.get(iri) || iri.replace(/[#/:]+$/, "").split(/[#/:]/).pop() || iri;
+  function shortName(iri) {
+    const known = names.get(iri);
+    if (known) return known;
+    const parts = iri.replace(/[#/:]+$/, "").split(/[#/:]/);
+    const tail = parts.at(-1);
+    const parent = parts.at(-2);
+    if (parent && /^v?\d+(?:\.\d+)*(?:[-+][a-z0-9.-]+)?$/i.test(tail)) return `${parent} ${tail}`;
+    return tail || iri;
+  }
 
   if ($("catalog-search")) {
     const pageSize = 10;
@@ -62,22 +70,23 @@
     }
     function renderVocabulary() {
       const query = filter.value.trim().toLowerCase();
-      const matching = snapshot.vocabularies.filter(({ namespace }) =>
-        `${shortName(namespace)} ${namespace} ${vocabularyAliases.get(namespace) || ""}`.toLowerCase().includes(query));
+      const matching = snapshot.vocabularies.filter(({ namespace, label }) =>
+        `${label || ""} ${shortName(namespace)} ${namespace} ${vocabularyAliases.get(namespace) || ""}`.toLowerCase().includes(query));
       const visible = expanded || query ? matching : matching.slice(0, pageSize);
       const focus = table.contains(document.activeElement) ? document.activeElement.href : null;
       table.replaceChildren(...visible.map((group) => {
+        const title = group.label || shortName(group.namespace);
         const row = document.createElement("tr");
         const heading = document.createElement("th");
         heading.scope = "row";
-        heading.append(link(shortName(group.namespace), { namespace: group.namespace }), element("code", group.namespace));
+        heading.append(link(title, { namespace: group.namespace }), element("code", group.namespace));
         row.append(heading);
         for (const [key, kind, label] of [["classes", "class", "クラス"], ["properties", "property", "プロパティ"]]) {
           const cell = document.createElement("td");
           const text = group[key].toLocaleString("ja-JP");
           if (group[key]) {
             const a = link(text, { namespace: group.namespace, kind });
-            a.setAttribute("aria-label", `${shortName(group.namespace)} の${label} ${text}件`);
+            a.setAttribute("aria-label", `${title} の${label} ${text}件`);
             cell.append(a);
           } else cell.textContent = text;
           row.append(cell);
@@ -262,7 +271,7 @@
       }
     }
     async function refresh() {
-      const scopeName = namespace ? shortName(namespace) : "公開グラフ全体";
+      let scopeName = namespace ? shortName(namespace) : "公開グラフ全体";
       $("browse-scope-name").textContent = scopeName;
       $("browse-namespace").textContent = namespace;
       $("browse-namespace").hidden = !namespace;
@@ -300,6 +309,10 @@
         if (namespace) query.set("namespace", namespace);
         const data = await request("resources?" + query, { signal: controller.signal });
         if (controller.signal.aborted) return;
+        if (namespace && data.namespace_label) {
+          scopeName = data.namespace_label;
+          $("browse-scope-name").textContent = scopeName;
+        }
         for (const item of data.items) {
           const row = document.createElement("li");
           row.append(browseLink(item.id, item.label || item.id));

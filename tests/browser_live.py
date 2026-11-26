@@ -39,6 +39,19 @@ def main():
         expect(page.locator('#vocabulary-rows tr').first).to_be_visible()
         expect(page.locator('#ontology-list li').first).to_be_visible()
         page.screenshot(path=args.output / 'desktop-catalog.png', full_page=True)
+
+        vocabularies = page.locator('#vocabulary-rows')
+        page.locator('#vocabulary-filter').fill('Friend of a Friend')
+        foaf = vocabularies.get_by_role('link', name='Friend of a Friend (FOAF) vocabulary', exact=True)
+        expect(foaf).to_be_visible()
+        foaf.click()
+        expect(page.locator('#browse-scope-name')).to_have_text('Friend of a Friend (FOAF) vocabulary', timeout=15000)
+        page.goto(origin + '/', wait_until='networkidle')
+        page.locator('#vocabulary-filter').fill('wot 0.1')
+        wot = vocabularies.get_by_role('link', name='wot 0.1', exact=True)
+        expect(wot).to_be_visible()
+        assert parse_qs(urlsplit(wot.get_attribute('href')).query)['namespace'] == ['http://xmlns.com/wot/0.1/']
+
         page.locator('#vocabulary-filter').fill('ダブリンコア')
         dublin_core = page.locator('#vocabulary-rows').get_by_role('link', name='Dublin Core Elements 1.1', exact=True)
         dcmi_terms = page.locator('#vocabulary-rows').get_by_role('link', name='DCMI Metadata Terms', exact=True)
@@ -116,9 +129,15 @@ def main():
         page.locator('#vocabulary-more').click()
         assert page.locator('#vocabulary-rows tr').count() > 10
         snapshot = page.request.get(origin + '/web-api/v1/inventory').json()
-        page.route('**/web-api/v1/inventory*', lambda route: route.fulfill(json={**snapshot, 'triples': snapshot['triples'] + 1}))
+        refreshed = {**snapshot, 'triples': snapshot['triples'] + 1, 'vocabularies': [
+            {**group, 'label': 'New local vocabulary title'} if group['namespace'] == 'http://xmlns.com/wot/0.1/' else group
+            for group in snapshot['vocabularies']
+        ]}
+        page.route('**/web-api/v1/inventory*', lambda route: route.fulfill(json=refreshed))
         page.clock.fast_forward(61000)
         expect(page.locator('#catalog-triples')).to_have_text(f"{snapshot['triples'] + 1:,}")
+        page.locator('#vocabulary-filter').fill('New local vocabulary title')
+        expect(vocabularies.get_by_role('link', name='New local vocabulary title', exact=True)).to_be_visible()
         page.unroute('**/web-api/v1/inventory*')
         page.route('**/web-api/v1/inventory*', lambda route: route.fulfill(status=503, json={'error': {'message': 'テスト用の取得失敗'}}))
         page.locator('#catalog-refresh').click()
@@ -228,7 +247,7 @@ def main():
         context.set_offline(False)
         assert not any(path.startswith(('/mcp','/api','/health')) for _,path in requests)
         assert not errors,errors
-        result={'browser':browser.version,'live_search_detail_pagination':'passed','dublin_core_names_and_links':'passed','scoped_foaf_to_full_graph':'passed','private_inference_conversion_download':'passed',
+        result={'browser':browser.version,'live_search_detail_pagination':'passed','live_vocabulary_titles_and_iri_fallback':'passed','dublin_core_names_and_links':'passed','scoped_foaf_to_full_graph':'passed','private_inference_conversion_download':'passed',
                 'invalid_input_cancel_and_failure':'passed','local_file_requires_submit':'passed','mobile_widths':[360,390,768],
                 'api_results_cached':False,'offline':'passed','page_errors':errors}
         browser.close()

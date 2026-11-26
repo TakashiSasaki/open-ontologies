@@ -55,6 +55,11 @@ existing `/mcp*` filtering is unchanged. Do not proxy the native `/api/*` router
 The service exposes status, the live inventory, fixed-template search, resource details, and calculation over supplied text. Configured graphs alone are public (initially the
 same default graph already exported). There is no shared-store edit endpoint.
 
+The catalogue and namespace search prefer vocabulary titles or labels returned
+by the live API. In their absence, the site uses a known short name or reads a
+name from the IRI, retaining the preceding path segment when the last segment
+looks like a version number.
+
 `web/live.js` submits searches on demand, supports paging and an optional 15-second
 refresh while visible, and links IRIs within the explorer. Blank-node IDs are shown as values only. Every read
 has its observation timestamp; pages are not a transactional multi-query snapshot.
