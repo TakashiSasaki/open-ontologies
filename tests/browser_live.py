@@ -47,10 +47,17 @@ def main():
         foaf.click()
         expect(page.locator('#browse-scope-name')).to_have_text('Friend of a Friend (FOAF) vocabulary', timeout=15000)
         page.goto(origin + '/', wait_until='networkidle')
-        page.locator('#vocabulary-filter').fill('wot 0.1')
-        wot = vocabularies.get_by_role('link', name='wot 0.1', exact=True)
+        wot_namespace = 'http://xmlns.com/wot/0.1/'
+        inventory = page.request.get(origin + '/web-api/v1/inventory').json()
+        wot_group = next(group for group in inventory['vocabularies'] if group['namespace'] == wot_namespace)
+        wot_title = wot_group.get('label') or 'wot 0.1'
+        page.locator('#vocabulary-filter').fill(wot_title)
+        wot = vocabularies.get_by_role('link', name=wot_title, exact=True)
         expect(wot).to_be_visible()
-        assert parse_qs(urlsplit(wot.get_attribute('href')).query)['namespace'] == ['http://xmlns.com/wot/0.1/']
+        assert parse_qs(urlsplit(wot.get_attribute('href')).query)['namespace'] == [wot_namespace]
+        wot.click()
+        expect(page.locator('#browse-scope-name')).to_have_text(wot_title, timeout=15000)
+        page.goto(origin + '/', wait_until='networkidle')
 
         page.locator('#vocabulary-filter').fill('ダブリンコア')
         dublin_core = page.locator('#vocabulary-rows').get_by_role('link', name='Dublin Core Elements 1.1', exact=True)
@@ -129,13 +136,19 @@ def main():
         page.locator('#vocabulary-more').click()
         assert page.locator('#vocabulary-rows tr').count() > 10
         snapshot = page.request.get(origin + '/web-api/v1/inventory').json()
+        unnamed_namespace = 'https://example.org/fixture-vocabulary/0.1/'
         refreshed = {**snapshot, 'triples': snapshot['triples'] + 1, 'vocabularies': [
-            {**group, 'label': 'New local vocabulary title'} if group['namespace'] == 'http://xmlns.com/wot/0.1/' else group
+            {**group, 'label': 'New local vocabulary title'} if group['namespace'] == wot_namespace else group
             for group in snapshot['vocabularies']
         ]}
+        refreshed['vocabularies'].append({'namespace': unnamed_namespace, 'classes': 0, 'properties': 1})
         page.route('**/web-api/v1/inventory*', lambda route: route.fulfill(json=refreshed))
         page.clock.fast_forward(61000)
         expect(page.locator('#catalog-triples')).to_have_text(f"{snapshot['triples'] + 1:,}")
+        page.locator('#vocabulary-filter').fill('fixture-vocabulary 0.1')
+        unnamed = vocabularies.get_by_role('link', name='fixture-vocabulary 0.1', exact=True)
+        expect(unnamed).to_be_visible()
+        assert parse_qs(urlsplit(unnamed.get_attribute('href')).query)['namespace'] == [unnamed_namespace]
         page.locator('#vocabulary-filter').fill('New local vocabulary title')
         expect(vocabularies.get_by_role('link', name='New local vocabulary title', exact=True)).to_be_visible()
         page.unroute('**/web-api/v1/inventory*')
