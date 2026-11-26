@@ -15,6 +15,7 @@ import urllib.request
 
 PROTOCOL = '2026-07-28'
 PROFILES = ('core', 'authoring', 'validation', 'reasoning', 'data')
+OPTIONAL_PROFILES = ('contracts',)
 MODES = ('classical_planning', 'clinical_crosswalk', 'external_fol', 'external_smt',
          'proof_certification', 'semantic_search', 'verified_shacl')
 VERSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9.+_-]{0,99}\Z')
@@ -73,7 +74,7 @@ class Client:
         return self.request('/healthz')
 
     def rpc(self, path, method, params=None):
-        if path not in ('/mcp', *('/mcp/' + p for p in PROFILES)):
+        if path not in ('/mcp', *('/mcp/' + p for p in PROFILES + OPTIONAL_PROFILES)):
             raise ValueError('Unexpected MCP path')
         if method not in ('server/discover', 'tools/list', 'tools/call'):
             raise ValueError('Only discovery and read-only status are allowed')
@@ -151,7 +152,8 @@ def observe(client, manifest, now):
     if not tools or count(health['tools']) != len(tools):
         raise ValueError('Catalogue count disagrees with health')
     profiles = {'full': {'endpoint': '/mcp', 'tools': len(tools), 'names': sorted(tools)}}
-    for profile in PROFILES:
+    active_optional = tuple(p for p in OPTIONAL_PROFILES if '/mcp/' + p in health.get('profiles', {}))
+    for profile in PROFILES + active_optional:
         members = client.catalogue('/mcp/' + profile)
         if not members or any(name not in tools or tools[name] != hint for name, hint in members.items()):
             raise ValueError('Profile is not a consistent subset')

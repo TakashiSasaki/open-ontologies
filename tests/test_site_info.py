@@ -26,11 +26,16 @@ class FakeClient:
         self.cap_native = self.native
         self.fail = False
         self.inconsistent = False
+        self.contracts = False
 
     def health(self):
         if self.fail:
             raise ValueError(SECRET)
-        return {'ready': True, 'backend': {'ready': True}, 'tools': 2, 'private': SECRET}
+        health = {'ready': True, 'backend': {'ready': True}, 'tools': 2, 'private': SECRET}
+        if self.contracts:
+            health['profiles'] = {'/mcp/contracts': 2}
+            health['tools'] = 3
+        return health
 
     def rpc(self, path, method, params=None):
         self.calls.append((path, method, params))
@@ -52,7 +57,12 @@ class FakeClient:
         self.calls.append((path, 'tools/list', None))
         if path != '/mcp' and self.inconsistent:
             return {'not_in_full': True}
-        return {'onto_status': True, 'onto_version': False}
+        if self.contracts and path == '/mcp/contracts':
+            return {'onto_status': True, 'onto_contract_get': True}
+        tools = {'onto_status': True, 'onto_version': False}
+        if self.contracts and path == '/mcp':
+            tools['onto_contract_get'] = True
+        return tools
 
 
 class SiteInfoTests(unittest.TestCase):
@@ -84,6 +94,13 @@ class SiteInfoTests(unittest.TestCase):
         self.assertEqual(self.output.stat().st_mode & 0o777, 0o644)
         self.assertEqual([p for _, m, p in self.client.calls if m == 'tools/call'],
                          [{'name': 'onto_status', 'arguments': {}}])
+
+    def test_publishes_contract_profile_when_discovered(self):
+        self.client.contracts = True
+        result = self.publish()
+        self.assertEqual(result['check'], 'ok')
+        self.assertEqual(result['profiles']['contracts']['names'], ['onto_contract_get', 'onto_status'])
+        self.assertIn(('/mcp/contracts', 'tools/list', None), self.client.calls)
 
     def test_failed_check_preserves_last_success_and_marks_unknown(self):
         first = self.publish()

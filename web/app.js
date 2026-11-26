@@ -20,7 +20,7 @@ installButton?.addEventListener("click", async () => {
   if (!installButton.disabled) installButton.textContent = "アプリとして追加 ＋";
 });
 $("#close-help")?.addEventListener("click", () => help.close());
-const profileLabels = {core:"コア", full:"すべて", authoring:"作成・編集", validation:"検証", reasoning:"推論", data:"データ連携"};
+const profileLabels = {core:"コア", full:"すべて", authoring:"作成・編集", validation:"検証", reasoning:"推論", data:"データ連携", contracts:"データ契約"};
 const publicOrigin = "https://open-ontologies.moukaeritai.work";
 const endpoint = (profile) => "/mcp" + (profile === "full" ? "" : "/" + profile);
 let observation = null;
@@ -39,6 +39,11 @@ $("#copy")?.addEventListener("click", async () => {
   catch { input.focus(); input.select(); status.textContent = "URLを選択しました。端末のコピー操作をご利用ください。"; }
 });
 const summaries = {
+  onto_contract_save_draft: ["データ契約の下書きを保存", "語彙、SHACL、合成サンプルを公開下書きに登録します。改訂番号で並行編集を確認します。"],
+  onto_contract_publish: ["データ契約の版を確定", "指定した下書きの改訂を、版固有の URL で取得できる確定版にします。"],
+  onto_contract_search: ["語彙・データ契約を検索", "名前・定義・IRI で用語や契約を探し、出典や版を確認します。"],
+  onto_contract_get: ["データ契約の定義を取得", "指定した版の語彙、SHACL、サンプルや、保存済みの更新記録を読みます。"],
+  onto_contract_compare: ["データ契約の互換性を比較", "2つの版の RDF の差分を出し、同じサンプルを両方の SHACL で検証します。"],
   onto_status: ["サーバーの状態とバージョン", "本体・アダプターのバージョン、ストアの件数、追加機能の準備状況を確認します。"],
   onto_query: ["SPARQLで検索", "ストアのRDFデータをSPARQLで検索します。共有ストアの自動再読み込みが起こる場合があります。"],
   onto_load: ["オントロジーを読み込む", "ファイルやインラインのRDFをストアへ読み込みます。共有状態が変わります。"],
