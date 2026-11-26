@@ -20,6 +20,7 @@ import (
 )
 
 type Config struct {
+	ContractsOrigin       string            `json:"contracts_origin,omitempty"`
 	NativeActionSemantics bool              `json:"native_action_semantics,omitempty"`
 	BackendURL            string            `json:"backend_url"`
 	WorkerBinary          string            `json:"worker_binary"`
@@ -45,6 +46,9 @@ type Adapter struct {
 }
 
 func New(cfg Config, version string) (*Adapter, error) {
+	if !validContractOrigin(cfg.ContractsOrigin) {
+		return nil, errors.New("contracts_origin must be an HTTPS origin without a path")
+	}
 	u, e := url.Parse(cfg.BackendURL)
 	if e != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !net.ParseIP(u.Hostname()).IsLoopback() {
 		return nil, errors.New("backend must be a fixed loopback HTTP URL without credentials/query/fragment")
@@ -151,6 +155,9 @@ func (a *Adapter) serveMCP(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			result, err = overlayCatalog(result)
 		}
+		if err == nil && a.cfg.ContractsOrigin != "" {
+			result, err = appendContractTools(result)
+		}
 		if err != nil {
 			http.Error(w, "cannot read/adapt upstream tool catalog", 502)
 			return
@@ -198,6 +205,9 @@ func (a *Adapter) respond(w http.ResponseWriter, id, result json.RawMessage) {
 	_, _ = w.Write(marshal(message{Version: "2.0", ID: id, Result: result}))
 }
 func needsAdaptation(name string, args object) bool {
+	if _, isContract := contractTools[name]; isContract {
+		return true
+	}
 	if name == "onto_defects" || name == "onto_classify_el" || name == "onto_align" {
 		return true
 	}
@@ -231,6 +241,9 @@ func (a *Adapter) withWorker(ctx context.Context, fn func(*worker) (json.RawMess
 	return fn(w)
 }
 func (a *Adapter) adapt(ctx context.Context, h http.Header, name string, args object) (json.RawMessage, error) {
+	if _, isContract := contractTools[name]; isContract {
+		return a.contractTool(ctx, name, args)
+	}
 	args = clone(args)
 	if name == "onto_load" {
 		return jsonTool(object{

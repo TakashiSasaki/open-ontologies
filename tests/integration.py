@@ -49,7 +49,7 @@ def run(args):
     try:
         before=call(c,'onto_status',{})
         assert before['version']==args.expected_version,before['version']
-        tools=c.tools();assert len(tools)==125
+        tools=c.tools();assert len(tools)==args.expected_tool_count,len(tools)
         annotated=sum(bool(t.get('annotations',{}).get('readOnlyHint')) for t in tools)
         if not args.legacy:assert annotated==args.expected_read_only,annotated
         assert 'inline_data' in next(t['inputSchema']['properties'] for t in tools if t['name']=='onto_ingest')
@@ -120,4 +120,4 @@ def run(args):
     finally:c.close()
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('url');p.add_argument('--legacy',action='store_true');p.add_argument('--allow-qa-writes',action='store_true');p.add_argument('--expected-version',default='2.1.0');p.add_argument('--expected-read-only',type=int,default=38);p.add_argument('--client-script',type=Path,default=Path('/data/mcp-compat-proxy/main/scripts/check-http.py'));p.add_argument('--output',required=True,type=Path);run(p.parse_args())
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('url');p.add_argument('--legacy',action='store_true');p.add_argument('--allow-qa-writes',action='store_true');p.add_argument('--expected-version',default='2.1.0');p.add_argument('--expected-read-only',type=int,default=38);p.add_argument('--expected-tool-count',type=int,default=125);p.add_argument('--client-script',type=Path,default=Path('/data/mcp-compat-proxy/main/scripts/check-http.py'));p.add_argument('--output',required=True,type=Path);run(p.parse_args())

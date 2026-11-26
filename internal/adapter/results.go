@@ -152,7 +152,11 @@ func (a *Adapter) decorate(name string, args object, raw json.RawMessage) json.R
 		changed = true
 	case "onto_status":
 		p["native_tools"] = p["tools"]
-		p["tools"] = marshal(125)
+		toolCount := 125
+		if a.cfg.ContractsOrigin != "" {
+			toolCount += len(contractTools)
+		}
+		p["tools"] = marshal(toolCount)
 		p["adapter_version"] = marshal(a.Version)
 		p["status_scope"] = marshal("Core MCP service health; does not imply every optional tool/mode is ready.")
 		p["tool_count_scope"] = marshal("Full adapter catalog before frontend profile filtering. Use tools/list at the selected endpoint for its actual catalog; native tool_surface describes the backend.")

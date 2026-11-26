@@ -21,6 +21,9 @@ source filtering still applies to the separately routed MCP endpoints.
 | GET `resource` | `id`, optional `graph` | Outgoing property/value pairs for one absolute IRI. At most 100 rows; values clipped at 2,000 characters with original length. |
 | POST `calculate` | JSON described below | Operate on supplied text in a disposable worker. Never modifies the shared store. |
 
+The optional [contract catalog](DATA-CONTRACTS.md) exposes registered vocabulary,
+shapes and examples as read-only live JSON and Turtle.
+
 Graph scopes are explicit operator configuration, initially only `default`, the
 same graph already publicly exported. Unknown graphs are rejected. The service
 never automatically adds named graphs. Classes/properties are filtered by their

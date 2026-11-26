@@ -31,6 +31,9 @@ and temporary-input calculations for the public website. It does not replace the
 MCP adapter or change existing MCP access restrictions. See
 [the API, isolation and deployment guide](docs/PUBLIC-WEB.md).
 
+For public design drafts, versioned releases, vocabulary lookup and sample-based
+compatibility checks, see [Data contracts](docs/DATA-CONTRACTS.md).
+
 ## Adapted inputs
 
 | Tool | Added behavior |

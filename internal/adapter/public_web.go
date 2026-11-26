@@ -550,11 +550,18 @@ func (p *PublicWeb) Handler() http.Handler {
 					w.Header().Set("Retry-After", "10")
 				}
 			}
+			if rdf, ok := result.(contractRDF); ok && err == nil {
+				w.Header().Set("Content-Type", "text/turtle; charset=utf-8")
+				_, _ = io.WriteString(w, string(rdf))
+				return
+			}
 			w.WriteHeader(status)
 			_ = json.NewEncoder(w).Encode(result)
 		}()
 		route := strings.TrimPrefix(r.URL.Path, "/web-api/v1/")
-		if route != "status" && route != "inventory" && route != "resources" && route != "resource" && route != "calculate" {
+		switch route {
+		case "status", "inventory", "resources", "resource", "calculate", "contracts", "contract", "contract-rdf":
+		default:
 			err = &webFault{404, "not_found", "公開されていない操作です。"}
 			return
 		}
@@ -603,6 +610,8 @@ func (p *PublicWeb) Handler() http.Handler {
 			result, err = p.resources(ctx, r)
 		case "resource":
 			result, err = p.resource(ctx, r)
+		case "contracts", "contract", "contract-rdf":
+			result, err = p.contracts(ctx, r, route)
 		case "calculate":
 			if r.URL.RawQuery != "" {
 				err = bad("計算はJSON本文で指定してください。")

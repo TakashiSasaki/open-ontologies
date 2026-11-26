@@ -266,6 +266,7 @@ INSERT DATA {
 			t.Error("vocabulary title did not reflect the updated graph", got)
 		}
 	})
+	t.Run("contract editions", func(t *testing.T) { testContractEditions(t, p.adapter.cfg) })
 	entries, e := os.ReadDir(p.adapter.cfg.WorkRoot)
 	if e != nil || len(entries) != 0 {
 		t.Fatalf("scratch leak: %v %v", entries, e)
