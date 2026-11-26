@@ -70,7 +70,7 @@ class Client:
         return value
 
     def health(self):
-        return self.request('/health')
+        return self.request('/healthz')
 
     def rpc(self, path, method, params=None):
         if path not in ('/mcp', *('/mcp/' + p for p in PROFILES)):
@@ -173,7 +173,9 @@ def observe(client, manifest, now):
               'protocols': protocols, 'tools': [{'name': n, 'read_only': tools[n]} for n in sorted(tools)],
               'profiles': profiles, 'metrics': {'tools': len(tools), 'read_only': sum(tools.values()),
                                              'triples_loaded': count(status['triples_loaded'])},
-              'optional': optional, 'export': export_info(manifest)}
+              'optional': optional}
+    if manifest is not None:
+        result['export'] = export_info(manifest)
     image = caps.get('backend_image_id', '')
     if inventory_matches and isinstance(image, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', image):
         result['image_id'] = image
@@ -214,7 +216,7 @@ def publish(output, manifest, base='http://127.0.0.1:18081', client=None, now=No
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--manifest', type=Path, required=True)
+    parser.add_argument('--manifest', type=Path, help='Optional provenance for a separately managed RDF export')
     parser.add_argument('--backend', default='http://127.0.0.1:18081')
     args = parser.parse_args()
     result = publish(args.output, args.manifest, args.backend)

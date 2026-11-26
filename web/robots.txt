@@ -1,4 +1,4 @@
-# Landing page, rendering assets and completed ontology exports may be crawled.
+# Landing page and rendering assets may be crawled.
 User-agent: *
 Disallow: /
 Allow: /$
@@ -9,9 +9,7 @@ Allow: /sw.js$
 Allow: /manifest.webmanifest$
 Allow: /favicon.svg$
 Allow: /icons/
-Allow: /ontologies/
-
-Sitemap: https://open-ontologies.moukaeritai.work/ontologies/sitemap.xml
+Allow: /explore/
 
 # API, MCP, health and protocol-discovery endpoints are excluded.
 Disallow: /web-api

@@ -10,14 +10,12 @@ Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (http
 
 ## Navigation
 
-- `/`: browsing, connection and discovery entry points; dated current observations.
-- `/explore/`: current public graph, bounded name/IRI search and linked resource details.
+- `/`: live catalogue with vocabulary groups, counts and ontology declarations.
+- `/explore/`: live name/IRI search and permanent links to groups and resources.
 - `/workbench/`: temporary-input validation, conversion, RDFS/OWL-RL, EL and defect analysis.
-- `/ontologies/`: generated, searchable RDF snapshot, resource pages and downloads.
 - `/guide/`: connection setup, endpoint selector, scope limits and FAQ.
 - `/tools/`: current names and annotations, profile/search filters and shareable queries.
-- `/status/`: observation time, component versions, optional dependency inventory and
-  export provenance. A successful core check does not imply every tool is ready.
+- `/status/`: observation time, component versions, optional dependency inventory. A successful core check does not imply every tool is ready.
 - `/updates/`: dated deployment changes and remaining limitations.
 
 The recommended initial endpoint is `/mcp/core`. The existing `/mcp` full catalog
@@ -42,7 +40,7 @@ on the browser.
 
 The worker caches an explicit allowlist of public guide pages and shell assets.
 It never caches `/service.json`, RDF exports, MCP, health, OAuth, API or POST
-requests. Guides are available offline; current observations and exported RDF
+requests. Guides are available offline; live RDF and current observations
 require a network connection. Offline/error/stale states are explicit. A record
 older than 15 minutes is not shown as a fresh health observation.
 
@@ -54,18 +52,14 @@ and must not be rewritten to masquerade as a current observation.
 The separate `open-ontologies-web` binary in the Open Ontologies adapter repository
 listens on loopback port 18085. Caddy proxies `/web-api/*` without source restrictions;
 existing `/mcp*` filtering is unchanged. Do not proxy the native `/api/*` router.
-The service exposes only status, fixed-template search, resource details, and
-calculation over supplied text. Configured graphs alone are public (initially the
+The service exposes status, the live inventory, fixed-template search, resource details, and calculation over supplied text. Configured graphs alone are public (initially the
 same default graph already exported). There is no shared-store edit endpoint.
 
 `web/live.js` submits searches on demand, supports paging and an optional 15-second
-refresh while visible, and links IRIs within the explorer. Blank-node IDs are shown as values only:
-SPARQL query blank labels are existential, not persistent node references. Use
-the canonical static snapshot for blank-node detail navigation. Every read
+refresh while visible, and links IRIs within the explorer. Blank-node IDs are shown as values only. Every read
 has its observation timestamp; pages are not a transactional multi-query snapshot.
 Stored labels and RDF values are rendered as text, never HTML. Labels/values and
-page sizes are bounded, with truncation noted. Browser history contains search
-terms and selected resource IDs. This is public data browsing, not private search.
+page sizes are bounded, with truncation noted. The catalogue refreshes about once a minute while visible. Resource permalinks use an IRI and graph in /explore/. Group links use the graph, namespace and optional kind. They always read the current public graph.
 
 Workbench input is sent only on explicit execution; opening a local file stays
 in the browser until then. The server accepts only Turtle/N-Triples text, capped
@@ -89,7 +83,7 @@ is tracked in the adapter plan. See its `docs/PUBLIC-WEB.md` for the exact contr
 `scripts/update_site_info.py` uses only loopback discovery, tool lists and
 `onto_status`. It bounds response sizes, pagination and timeouts. It selects
 public fields explicitly: component versions, counts, tool names/read-only hints,
-profile membership, dated optional-dependency states, image ID and export metadata.
+profile membership, dated optional-dependency states, and image ID.
 It does not copy raw runtime configuration, tool descriptions/schemas, credentials,
 server paths, tunnel IDs or full status responses into the website.
 
@@ -100,7 +94,6 @@ rechecked by the five-minute core observation.
 
 ```sh
 python3 scripts/update_site_info.py \
-  --manifest /path/to/published-export/manifest.json \
   --output /path/to/public-observation/service.json
 ```
 
@@ -112,12 +105,11 @@ The timer resumes with the existing lingering user manager on host startup.
 
 ## Caddy and atomic publication
 
-Import `deploy/landing.caddy` and `deploy/exports.caddy`. In the existing site
-block use four snippets, each pointing at a public-only directory:
+Import `deploy/landing.caddy`. The existing site block uses these snippets:
 
 ```caddyfile
 import open_ontologies_landing /path/to/site/current
-import open_ontologies_exports /path/to/export/current
+import open_ontologies_retired_export
 import open_ontologies_site_status /path/to/public-observation
 import open_ontologies_public_web
 ```
@@ -133,13 +125,12 @@ Validate the complete Caddy configuration before reloading. Both page code and
 the worker are served with `no-store`; worker cache names must change with shell
 updates. Version CSS/JS query strings in every HTML page as well, so an older
 cache-first worker cannot mix the new HTML with old shell code on the first visit.
-The export has a separate immutable release and `no-cache` validation.
 
-Robots allows the root page, required public assets and `/ontologies/`. API,
-MCP, `/web-api/`, and health endpoints stay disallowed. The existing crawler policy is retained;
-it is not access control. Sitemap covers generated RDF pages.
+Robots allows the root, explorer and required public assets. API, MCP and health routes stay excluded.
 
-## RDF generation and independent Git history
+## Archived RDF generation workflow
+
+The former public export is retired. Its toolchain and independent export history are retained for offline reproduction. The website is published from the committed `web/` subtree and reads RDF through the live API.
 
 `scripts/export_web.py` reads the selected graph scopes through the local native
 read-only query API. It RDFC-canonicalizes blank nodes using pinned PyOxigraph,

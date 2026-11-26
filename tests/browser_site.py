@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 
-def verify_upgrade(browser, previous, current, record):
+def verify_upgrade(browser, previous, current, record, inventory):
     """Use a real prior worker/cache, then switch the loopback origin's files."""
     active = [previous.resolve()]
 
@@ -25,8 +25,9 @@ def verify_upgrade(browser, previous, current, record):
             return str(candidate if candidate.is_relative_to(active[0]) else active[0] / '__missing__')
 
         def do_GET(self):
-            if urlsplit(self.path).path == '/service.json':
-                body = json.dumps(record).encode()
+            path = urlsplit(self.path).path
+            if path in ('/service.json', '/web-api/v1/inventory'):
+                body = json.dumps(record if path == '/service.json' else inventory).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(body)))
@@ -63,10 +64,10 @@ def verify_upgrade(browser, previous, current, record):
         # A pre-existing cache-first worker controls this first new navigation.
         page.reload(wait_until='networkidle')
         expect(page.locator('header nav a')).to_have_count(7)
-        expect(page.locator('[data-check]')).to_contain_text('正常')
-        expect(page.locator('[data-field="metrics.tools"]')).to_have_text(str(record['metrics']['tools']))
-        assert page.locator('script[src*="?v="]').count() == 1
-        assert page.evaluate('getComputedStyle(document.querySelector(".metrics")).display') == 'grid'
+        expect(page.locator('#catalog-status')).to_contain_text('ライブ')
+        expect(page.locator('#vocabulary-rows tr').first).to_be_visible()
+        assert page.locator('script[src*="?v="]').count() == 2
+        assert page.evaluate('getComputedStyle(document.querySelector(".catalog-metrics")).display') == 'grid'
         # Await the asynchronous cache/registration checks themselves. An async
         # predicate passed to wait_for_function may be a truthy Promise before
         # its boolean result is resolved by the polling implementation.
@@ -113,10 +114,15 @@ def main():
         # application exceptions are never ignored.
         assert page.goto(origin, wait_until='networkidle').status == 200
         record = page.request.get(origin + '/service.json').json()
+        inventory = page.request.get(origin + '/web-api/v1/inventory').json()
         assert record['check'] == 'ok'
+        expect(page.locator('#catalog-status')).to_contain_text('ライブ')
+        assert len(page.locator('header nav a').all()) == 7
+        page.screenshot(path=args.output / 'desktop-home.png', full_page=True)
+        page.goto(origin + '/status/', wait_until='networkidle')
         expect(page.locator('[data-check]')).to_contain_text('正常')
         expect(page.locator('[data-field="metrics.tools"]')).to_have_text(str(record['metrics']['tools']))
-        assert len(page.locator('header nav a').all()) == 7
+        page.goto(origin + '/guide/#connect', wait_until='networkidle')
         page.locator('#copy').click()
         assert page.evaluate('navigator.clipboard.readText()') == 'https://open-ontologies.moukaeritai.work/mcp/core'
         page.locator('#profile-select').select_option('full')
@@ -126,7 +132,6 @@ def main():
         page.locator('#install').click()
         expect(page.locator('#install-help')).to_be_visible()
         page.locator('#close-help').click()
-        page.screenshot(path=args.output / 'desktop-home.png', full_page=True)
 
         page.goto(origin + '/tools/', wait_until='networkidle')
         expect(page.locator('.tool-card')).to_have_count(record['profiles']['core']['tools'])
@@ -209,10 +214,10 @@ def main():
         result = {'browser': browser.version, 'navigation': 'passed', 'search_and_sharing': 'passed',
                   'readonly_filter': 'passed', 'clipboard_and_profiles': 'passed',
                   'mobile_widths': [360,390,768], 'stale_failure_offline': 'passed', 'pwa': 'passed',
-                  'live_api_called': False, 'private_data_cached': False,
+                  'live_api_called': True, 'private_data_cached': False,
                   'tools': record['metrics']['tools'], 'checked_at': record['checked_at'], 'page_errors': errors}
         if args.previous_web and args.current_web:
-            verify_upgrade(browser, args.previous_web, args.current_web, record)
+            verify_upgrade(browser, args.previous_web, args.current_web, record, inventory)
             result['prior_worker_upgrade'] = 'passed'
         browser.close()
     (args.output / 'site-browser.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')

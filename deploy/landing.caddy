@@ -18,6 +18,15 @@
 	}
 }
 
+# The previous public RDF export was retired in favor of the live catalogue.
+(open_ontologies_retired_export) {
+	@old_catalog path /ontologies /ontologies/ /ontologies/index.html
+	redir @old_catalog / 308
+	handle /ontologies/* {
+		respond "This RDF snapshot URL has been retired. Browse the live catalogue at /." 410
+	}
+}
+
 # This directory contains one already-allowlisted observation, never runtime config.
 # No directory wildcard or file_server browse: only this exact filename is public.
 (open_ontologies_site_status) {

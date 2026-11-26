@@ -17,13 +17,176 @@
   }
   const fallbackError = (error) => error instanceof TypeError ? "ネットワークに接続できません。接続後に再実行してください。" : error.message;
   function element(tag, text) { const node = document.createElement(tag); node.textContent = text; return node; }
+  const exploreURL = (params) => "/explore/?" + new URLSearchParams(params);
+  const names = new Map([
+    ["https://spec.edmcouncil.org/fibo/ontology/", "FIBO"],
+    ["http://purl.obolibrary.org/obo/BFO_", "BFO"],
+    ["http://purl.obolibrary.org/obo/bfo.owl", "BFO"],
+    ["http://www.w3.org/ns/prov#", "PROV"],
+    ["http://www.w3.org/ns/prov-o#", "PROV-O"],
+    ["http://xmlns.com/foaf/0.1/", "FOAF"],
+    ["http://www.w3.org/2000/01/rdf-schema#", "RDF Schema"],
+    ["http://www.w3.org/ns/sosa/", "SOSA"],
+    ["https://saref.etsi.org/core/", "SAREF"],
+    ["http://www.co-ode.org/ontologies/pizza/pizza.owl#", "Pizza Ontology"],
+    ["http://www.co-ode.org/ontologies/pizza", "Pizza Ontology"],
+  ]);
+  const shortName = (iri) => names.get(iri) || iri.replace(/[#/:]+$/, "").split(/[#/:]/).pop() || iri;
+
+  if ($("catalog-search")) {
+    const pageSize = 10;
+    const selector = $("catalog-graph");
+    const filter = $("vocabulary-filter");
+    const refreshButton = $("catalog-refresh");
+    const table = $("vocabulary-rows");
+    const ontologyList = $("ontology-list");
+    let graph = new URLSearchParams(location.search).get("graph") || "";
+    let snapshot;
+    let controller;
+    let expanded = false;
+    let lastChecked = 0;
+
+    function link(text, params) {
+      const a = element("a", text);
+      a.href = exploreURL({ graph, ...params });
+      return a;
+    }
+    function renderVocabulary() {
+      const query = filter.value.trim().toLowerCase();
+      const matching = snapshot.vocabularies.filter(({ namespace }) =>
+        `${shortName(namespace)} ${namespace}`.toLowerCase().includes(query));
+      const visible = expanded || query ? matching : matching.slice(0, pageSize);
+      const focus = table.contains(document.activeElement) ? document.activeElement.href : null;
+      table.replaceChildren(...visible.map((group) => {
+        const row = document.createElement("tr");
+        const heading = document.createElement("th");
+        heading.scope = "row";
+        heading.append(link(shortName(group.namespace), { namespace: group.namespace }), element("code", group.namespace));
+        row.append(heading);
+        for (const [key, kind, label] of [["classes", "class", "クラス"], ["properties", "property", "プロパティ"]]) {
+          const cell = document.createElement("td");
+          const text = group[key].toLocaleString("ja-JP");
+          if (group[key]) {
+            const a = link(text, { namespace: group.namespace, kind });
+            a.setAttribute("aria-label", `${shortName(group.namespace)} の${label} ${text}件`);
+            cell.append(a);
+          } else cell.textContent = text;
+          row.append(cell);
+        }
+        return row;
+      }));
+      if (focus) [...table.querySelectorAll("a")].find((a) => a.href === focus)?.focus({ preventScroll: true });
+      $("vocabulary-count").textContent = matching.length
+        ? `${matching.length.toLocaleString()}グループ中 ${visible.length.toLocaleString()}件を表示` + (snapshot.vocabularies_truncated ? "（上位100グループが対象）" : "")
+        : query ? "一致するグループはありません。" : "クラス・プロパティの宣言がありません。";
+      const more = $("vocabulary-more");
+      more.hidden = Boolean(query) || matching.length <= pageSize;
+      more.textContent = expanded ? "先頭10グループに戻す" : `すべて表示（${matching.length.toLocaleString()}グループ）`;
+      more.setAttribute("aria-expanded", String(expanded));
+    }
+    function renderOntologies() {
+      $("ontology-count").textContent = snapshot.ontologies.length
+        ? `${snapshot.ontologies.length.toLocaleString()}件` + (snapshot.ontologies_truncated ? "（先頭50件）" : "")
+        : "オントロジー宣言はありません。";
+      ontologyList.replaceChildren(...snapshot.ontologies.map((ontology) => {
+        const row = document.createElement("li");
+        row.append(link(ontology.label || shortName(ontology.id), { id: ontology.id }), element("code", ontology.id));
+        if (ontology.version_iris?.length) {
+          const versions = document.createElement("details");
+          versions.append(element("summary", `版 IRI ${ontology.version_iris.length}件`), ...ontology.version_iris.map((iri) => element("code", iri)));
+          row.append(versions);
+        }
+        return row;
+      }));
+    }
+    async function refreshCatalog() {
+      controller?.abort();
+      const current = controller = new AbortController();
+      refreshButton.setAttribute("aria-disabled", "true");
+      lastChecked = Date.now();
+      try {
+        const data = await request("inventory" + (graph ? "?" + new URLSearchParams({ graph }) : ""), { signal: current.signal });
+        if (current.signal.aborted) return;
+        const changedGraph = graph !== data.graph;
+        graph = data.graph;
+        const old = snapshot;
+        snapshot = data;
+        if (!old || JSON.stringify(old.graphs) !== JSON.stringify(data.graphs)) {
+          selector.replaceChildren(...data.graphs.map((id) => {
+            const option = element("option", id === "default" ? "既定のグラフ" : id);
+            option.value = id;
+            return option;
+          }));
+          $("catalog-graph-label").hidden = data.graphs.length < 2;
+        }
+        selector.value = graph;
+        for (const key of ["triples", "classes", "properties"]) {
+          $("catalog-" + key).textContent = data[key].toLocaleString("ja-JP") + (key !== "triples" && data.vocabularies_truncated ? "+" : "");
+        }
+        filter.disabled = false;
+        if (!old || changedGraph || JSON.stringify(old.vocabularies) !== JSON.stringify(data.vocabularies) || old.vocabularies_truncated !== data.vocabularies_truncated) renderVocabulary();
+        if (!old || changedGraph || JSON.stringify(old.ontologies) !== JSON.stringify(data.ontologies) || old.ontologies_truncated !== data.ontologies_truncated) renderOntologies();
+        setMessage($("catalog-status"), graph === "default" ? "ライブ · 既定の公開グラフ" : "ライブ · " + graph);
+        $("catalog-data").dataset.state = "live";
+        $("catalog-time").dateTime = data.observed_at;
+        $("catalog-time").textContent = "取得 " + timestamp(data.observed_at);
+      } catch (error) {
+        if (current.signal.aborted) return;
+        setMessage($("catalog-status"), snapshot ? "最新の取得に失敗しました。前回の取得結果を表示しています。" : "公開グラフを取得できませんでした。", true);
+        $("catalog-data").dataset.state = "error";
+      } finally {
+        if (controller === current) {
+          controller = undefined;
+          refreshButton.removeAttribute("aria-disabled");
+        }
+      }
+    }
+    $("catalog-search").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const q = $("catalog-query").value.trim();
+      if (q) location.assign(exploreURL(graph ? { graph, q } : { q }));
+    });
+    filter.addEventListener("input", renderVocabulary);
+    $("vocabulary-more").addEventListener("click", () => { expanded = !expanded; renderVocabulary(); });
+    refreshButton.addEventListener("click", () => { if (!controller) refreshCatalog(); });
+    selector.addEventListener("change", () => {
+      graph = selector.value;
+      const url = new URL(location.href);
+      if (graph === "default") url.searchParams.delete("graph");
+      else url.searchParams.set("graph", graph);
+      history.replaceState(null, "", url);
+      snapshot = undefined;
+      table.replaceChildren();
+      ontologyList.replaceChildren();
+      filter.disabled = true;
+      $("vocabulary-more").hidden = true;
+      $("vocabulary-count").textContent = "";
+      $("ontology-count").textContent = "";
+      $("catalog-time").textContent = "";
+      $("catalog-time").removeAttribute("datetime");
+      $("catalog-data").dataset.state = "";
+      setMessage($("catalog-status"), "公開グラフを読み込んでいます…");
+      for (const key of ["triples", "classes", "properties"]) $("catalog-" + key).textContent = "—";
+      refreshCatalog();
+    });
+    function refreshWhenVisible() {
+      if (!document.hidden && !controller && Date.now() - lastChecked >= 60000) refreshCatalog();
+    }
+    setInterval(refreshWhenVisible, 15000);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("pageshow", (event) => { if (event.persisted && !controller) refreshCatalog(); });
+    refreshCatalog();
+  }
 
   if ($("browse-form")) {
     const parameters = new URLSearchParams(location.search);
     $("browse-query").value = (parameters.get("q") || "").slice(0, 128);
     if (["all", "class", "property"].includes(parameters.get("kind"))) $("browse-kind").value = parameters.get("kind");
-    let graph = parameters.get("graph") || "default";
+    let graph = parameters.get("graph") || "";
+    let namespace = parameters.get("namespace") || "";
     let selected = parameters.get("id") || "";
+    const layout = $("resource-detail").parentElement;
+    layout.classList.toggle("resource-first", Boolean(selected && !namespace && !parameters.get("q") && $("browse-kind").value === "all"));
     let offset = 0;
     let refreshController;
     let detailController;
@@ -34,7 +197,8 @@
       const p = new URLSearchParams();
       if ($("browse-query").value.trim()) p.set("q", $("browse-query").value.trim());
       if ($("browse-kind").value !== "all") p.set("kind", $("browse-kind").value);
-      if (graph !== "default") p.set("graph", graph);
+      if (graph && graph !== "default") p.set("graph", graph);
+      if (namespace) p.set("namespace", namespace);
       if (selected) p.set("id", selected);
       history.replaceState(null, "", location.pathname + (p.size ? "?" + p : ""));
     }
@@ -55,6 +219,8 @@
       if (!selected) return;
       const controller = detailController = new AbortController();
       $("resource-title").textContent = selected;
+      $("resource-permalink").href = exploreURL({ graph, id: selected });
+      $("resource-permalink").hidden = false;
       $("resource-properties").replaceChildren();
       $("resource-time").textContent = "";
       setMessage($("resource-hint"), "プロパティを読み込んでいます…");
@@ -72,19 +238,21 @@
             const id = item.value;
             value.append(browseLink(id, id));
           } else value.append(element("span", item.value));
-          if (item.kind === "bnode") value.append(element("small", "匿名ノード（IRIによる再検索の対象外）。詳細は静的スナップショットを参照してください。"));
+          if (item.kind === "bnode") value.append(element("small", "匿名ノード。この値には共有できる IRI がありません。"));
           if (item.lang) value.append(element("small", "言語: " + item.lang));
           if (item.datatype) value.append(element("small", "データ型: " + item.datatype));
           if (clipped) value.append(element("small", `先頭${data.value_char_limit.toLocaleString()}文字を表示（全${Number(item.length).toLocaleString()}文字）`));
           properties.append(term, value);
         }
-        setMessage($("resource-hint"), data.truncated ? "先頭100件を表示しています。続きは静的スナップショットのデータも参照してください。" : `${data.properties.length}件のプロパティ値。` + (data.properties.length ? "リンクから関係をたどれます。" : "このグラフには、この識別子を主語とするデータがありません。"));
+        setMessage($("resource-hint"), data.truncated ? "先頭100件のプロパティ値を表示しています。" : `${data.properties.length}件のプロパティ値。` + (data.properties.length ? "リンクから関係をたどれます。" : "このグラフには、この識別子を主語とするデータがありません。"));
         $("resource-time").textContent = "取得: " + timestamp(data.observed_at);
       } catch (error) {
         if (error.name !== "AbortError") setMessage($("resource-hint"), fallbackError(error), true);
       }
     }
     async function refresh() {
+      $("browse-namespace-row").hidden = !namespace;
+      $("browse-namespace").textContent = namespace ? "語彙グループ: " + namespace : "";
       refreshController?.abort();
       const controller = refreshController = new AbortController();
       busy = true;
@@ -99,8 +267,9 @@
       try {
         // Sequential requests also keep ordinary page use below the public
         // concurrency limit; each observation has its own timestamp.
-        const status = await request("status?" + new URLSearchParams({ graph }), { signal: controller.signal });
+        const status = await request("status" + (graph ? "?" + new URLSearchParams({ graph }) : ""), { signal: controller.signal });
         if (controller.signal.aborted) return;
+        graph = status.graph;
         $("browse-graph").replaceChildren(...status.graphs.map((id) => {
           const option = element("option", id === "default" ? "既定のグラフ" : id);
           option.value = id;
@@ -109,7 +278,9 @@
         $("browse-graph").value = graph;
         setMessage($("live-status"), `${status.triples.toLocaleString()} トリプル · 現在の公開グラフ`);
         $("live-time").textContent = "件数の確認: " + timestamp(status.observed_at) + " · 本体 " + status.engine_version;
+        const detail = selected ? showDetail() : null;
         const query = new URLSearchParams({ graph, q: $("browse-query").value.trim(), kind: $("browse-kind").value, offset });
+        if (namespace) query.set("namespace", namespace);
         const data = await request("resources?" + query, { signal: controller.signal });
         if (controller.signal.aborted) return;
         for (const item of data.items) {
@@ -122,7 +293,7 @@
         const range = data.items.length ? `${offset + 1}–${offset + data.items.length}件目` : "該当なし";
         setMessage($("browse-message"), `${range} · 取得: ${timestamp(data.observed_at)}` + (data.has_more && !hasMore ? "。検索語でさらに絞り込んでください。" : ""));
         $("browse-page").textContent = range;
-        if (selected) await showDetail();
+        await detail;
       } catch (error) {
         if (error.name !== "AbortError") {
           setMessage($("browse-message"), fallbackError(error), true);
@@ -139,23 +310,27 @@
     $("browse-form").addEventListener("submit", (event) => {
       event.preventDefault();
       offset = 0;
+      layout.classList.remove("resource-first");
       if (graph !== $("browse-graph").value) {
         selected = "";
         detailController?.abort();
         $("resource-title").textContent = "リソースの詳細";
         $("resource-properties").replaceChildren();
         $("resource-time").textContent = "";
+        $("resource-permalink").hidden = true;
         setMessage($("resource-hint"), "検索結果からリソースを選んでください。");
       }
       graph = $("browse-graph").value;
       syncURL();
       refresh();
     });
+    $("browse-clear-namespace").addEventListener("click", () => { namespace = ""; offset = 0; syncURL(); refresh(); $("browse-query").focus(); });
     $("browse-prev").addEventListener("click", () => { offset = Math.max(0, offset - 25); refresh(); });
     $("browse-next").addEventListener("click", () => { offset += 25; refresh(); });
     $("live-refresh").addEventListener("click", refresh);
-    const interval = setInterval(() => { if ($("auto-refresh").checked && !document.hidden && !busy) refresh(); }, 15000);
-    window.addEventListener("pagehide", () => { clearInterval(interval); refreshController?.abort(); detailController?.abort(); });
+    setInterval(() => { if ($("auto-refresh").checked && !document.hidden && !busy) refresh(); }, 15000);
+    window.addEventListener("pagehide", () => { refreshController?.abort(); detailController?.abort(); });
+    window.addEventListener("pageshow", (event) => { if (event.persisted) refresh(); });
     refresh();
   }
 

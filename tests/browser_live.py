@@ -7,7 +7,7 @@ import argparse
 import json
 import re
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -31,6 +31,63 @@ def main():
             if req.method == 'POST' and req.url.endswith('/web-api/v1/calculate'):
                 submissions.append(req.post_data_json)
         context.on('request', observe)
+        page.clock.install()
+        assert page.goto(origin + '/', wait_until='networkidle').status == 200
+        expect(page.locator('#catalog-status')).to_contain_text('ライブ')
+        expect(page.locator('#catalog-time')).to_contain_text('JST')
+        assert int(page.locator('#catalog-triples').inner_text().replace(',', '')) > 0
+        expect(page.locator('#vocabulary-rows tr').first).to_be_visible()
+        expect(page.locator('#ontology-list li').first).to_be_visible()
+        page.screenshot(path=args.output / 'desktop-catalog.png', full_page=True)
+        page.locator('#vocabulary-filter').fill('FIBO')
+        expect(page.locator('#vocabulary-rows tr')).to_have_count(1)
+        group = page.locator('#vocabulary-rows tr').first
+        expect(group).to_contain_text('FIBO')
+        group.get_by_role('link', name=re.compile('のクラス')).click()
+        group_url = page.url
+        params = parse_qs(urlsplit(group_url).query)
+        assert params['kind'] == ['class'] and params['namespace'] == ['https://spec.edmcouncil.org/fibo/ontology/']
+        expect(page.locator('#browse-namespace')).to_contain_text('https://spec.edmcouncil.org/fibo/ontology/')
+        expect(page.locator('#resource-list li').first).to_be_visible(timeout=15000)
+        assert all(value.startswith(params['namespace'][0]) for value in page.locator('#resource-list li code').all_text_contents())
+        page.locator('#resource-list a').first.click()
+        expect(page.locator('#resource-time')).to_contain_text('JST')
+        permalink = page.locator('#resource-permalink').evaluate('el => el.href')
+        resource_id = parse_qs(urlsplit(permalink).query)['id'][0]
+        with browser.new_context() as recipient:
+            shared = recipient.new_page()
+            assert shared.goto(permalink, wait_until='networkidle').status == 200
+            expect(shared.locator('#resource-title')).to_have_text(resource_id)
+            expect(shared.locator('#resource-properties dt').first).to_be_visible()
+            shared.goto(group_url, wait_until='networkidle')
+            expect(shared.locator('#browse-namespace')).to_be_visible()
+            expect(shared.locator('#browse-kind')).to_have_value('class')
+
+        page.goto(origin + '/', wait_until='networkidle')
+        page.locator('#catalog-query').fill('BFO_0000001')
+        page.locator('#catalog-query').press('Enter')
+        expect(page.locator('#browse-query')).to_have_value('BFO_0000001')
+        expect(page.locator('#resource-list a').first).to_have_text('entity')
+        page.goto(origin + '/', wait_until='networkidle')
+        page.locator('#vocabulary-filter').fill('zzzz-no-matching-vocabulary')
+        expect(page.locator('#vocabulary-count')).to_have_text('一致するグループはありません。')
+        expect(page.locator('#vocabulary-rows tr')).to_have_count(0)
+        page.locator('#vocabulary-filter').clear()
+        expect(page.locator('#vocabulary-more')).to_be_visible()
+        page.locator('#vocabulary-more').click()
+        assert page.locator('#vocabulary-rows tr').count() > 10
+        snapshot = page.request.get(origin + '/web-api/v1/inventory').json()
+        page.route('**/web-api/v1/inventory*', lambda route: route.fulfill(json={**snapshot, 'triples': snapshot['triples'] + 1}))
+        page.clock.fast_forward(61000)
+        expect(page.locator('#catalog-triples')).to_have_text(f"{snapshot['triples'] + 1:,}")
+        page.unroute('**/web-api/v1/inventory*')
+        page.route('**/web-api/v1/inventory*', lambda route: route.fulfill(status=503, json={'error': {'message': 'テスト用の取得失敗'}}))
+        page.locator('#catalog-refresh').click()
+        expect(page.locator('#catalog-status')).to_contain_text('前回の取得結果')
+        page.unroute('**/web-api/v1/inventory*')
+        page.locator('#catalog-refresh').click()
+        expect(page.locator('#catalog-status')).to_contain_text('ライブ')
+
         assert page.goto(origin + '/explore/', wait_until='networkidle').status == 200
         expect(page.locator('#live-status')).to_contain_text('現在の公開グラフ', timeout=15000)
         expect(page.locator('#resource-list li').first).to_be_visible(timeout=15000)
@@ -102,12 +159,12 @@ def main():
 
         for width in [360,390,768]:
             page.set_viewport_size({'width':width,'height':844})
-            for path in ['/workbench/', '/explore/']:
+            for path in ['/', '/workbench/', '/explore/']:
                 page.goto(origin + path, wait_until='networkidle')
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (path,width)
                 assert page.locator('header nav a[aria-current="page"]').get_attribute('href') == path
                 if width == 390:
-                    page.screenshot(path=args.output / ('mobile-' + path.strip('/') + '.png'),full_page=True)
+                    page.screenshot(path=args.output / ('mobile-' + (path.strip('/') or 'catalog') + '.png'),full_page=True)
 
         # Fault responses do not retain a stale list presented as current.
         page.route('**/web-api/v1/status*', lambda route: route.fulfill(status=503,json={'error':{'message':'テスト用の取得失敗'}}))
