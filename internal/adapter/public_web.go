@@ -266,7 +266,7 @@ func (p *PublicWeb) resources(ctx context.Context, r *http.Request) (any, error)
 	}
 	ns := r.URL.Query().Get("namespace")
 	if ns != "" {
-		if !utf8.ValidString(ns) || len(ns) > 4096 {
+		if !utf8.ValidString(ns) || len(ns) > publicNamespaceLimit {
 			return nil, bad("名前空間の指定が不正です。")
 		}
 		if kind == "" || kind == "all" {
@@ -306,7 +306,18 @@ func (p *PublicWeb) resources(ctx context.Context, r *http.Request) (any, error)
 	for _, row := range rows {
 		items = append(items, map[string]string{"id": rdfText(row["s"]), "label": rdfText(row["label"])})
 	}
-	return map[string]any{"items": items, "graph": g, "offset": offset, "page_size": publicPageSize, "has_more": more, "observed_at": time.Now().UTC().Format(time.RFC3339), "read_only": true}, nil
+	result := map[string]any{"items": items, "graph": g, "offset": offset, "page_size": publicPageSize, "has_more": more, "read_only": true}
+	if ns != "" {
+		labels, e := p.vocabularyLabels(ctx, g, []string{ns})
+		if e != nil {
+			return nil, e
+		}
+		if label := labels[ns]; label != "" {
+			result["namespace_label"] = label
+		}
+	}
+	result["observed_at"] = time.Now().UTC().Format(time.RFC3339)
+	return result, nil
 }
 func subjectPattern(value string) (string, error) {
 	if len(value) > 4096 || value == "" {

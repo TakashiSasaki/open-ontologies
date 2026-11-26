@@ -80,7 +80,7 @@ func TestPublicWebPinnedEngineIntegration(t *testing.T) {
 	fixture := `@prefix ex: <https://example.org/> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . ex:Dog rdfs:subClassOf ex:Animal . ex:Fido a ex:Dog .`
 	native("/api/load-turtle", map[string]string{"turtle": fixture + ` ex:Fido ex:detail [ ex:name "名前 <script>alert(1)</script>"@ja ] .`})
 	native("/api/update", map[string]string{"query": `INSERT DATA { GRAPH <urn:private> { <urn:secret> <urn:p> "hidden" } }`})
-	p, e := NewPublicWeb(PublicConfig{Engine: Config{BackendURL: base, WorkerBinary: binary, WorkerSHA256: hex.EncodeToString(sum[:]), UpstreamVersion: version, WorkRoot: filepath.Join(root, "requests")}, Graphs: []string{"default"}}, "integration")
+	p, e := NewPublicWeb(PublicConfig{Engine: Config{BackendURL: base, WorkerBinary: binary, WorkerSHA256: hex.EncodeToString(sum[:]), UpstreamVersion: version, WorkRoot: filepath.Join(root, "requests")}, Graphs: []string{"default", "urn:public"}}, "integration")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -213,6 +213,59 @@ ex:schema a owl:Ontology ; owl:versionIRI ex:v1, ex:v2 .`})
 	if get("inventory")["classes"] != float64(2) {
 		t.Fatal("inventory did not reflect a new declaration")
 	}
+	t.Run("vocabulary labels from the selected graph", func(t *testing.T) {
+		native("/api/update", map[string]string{"query": `
+PREFIX owl: <http://www.w3.org/2002/07/owl#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX dct: <http://purl.org/dc/terms/>
+PREFIX vann: <http://purl.org/vocab/vann/>
+INSERT DATA {
+  <https://example.org/> dct:title " Alpha 定義 "@ja-JP, "Zulu 定義"@ja, "English title"@en ;
+    rdfs:label "A 日本語ラベル"@ja .
+  <https://example.org/schema> vann:preferredNamespaceUri <https://example.org/> ; dct:title "000 Linked title"@ja .
+  <urn:linked:Class> a owl:Class .
+  <urn:linked-iri:Class> a owl:Class .
+  <urn:linked-document> vann:preferredNamespaceUri "urn:linked:", <urn:linked-iri:> ; rdfs:label "Linked vocabulary"@en .
+  <urn:defined:Class> a owl:Class .
+  <urn:defined:> rdfs:isDefinedBy <urn:definition-ontology> .
+  <urn:definition-ontology> a owl:Ontology ; dct:title "Defining ontology"@en .
+  <urn:member-only:Class> a owl:Class ; rdfs:label "Term name" ; rdfs:isDefinedBy <urn:definition-ontology> .
+  <urn:member-only:> rdfs:label "   " .
+  GRAPH <urn:public> {
+    <https://example.org/NamedClass> a owl:Class .
+    <https://example.org/> rdfs:label "Named graph vocabulary"@en .
+  }
+  GRAPH <urn:private> { <https://example.org/> dct:title "000 Private title"@ja . }
+}`})
+		defaultGroups := get("inventory")["vocabularies"].([]any)
+		labels := map[string]any{}
+		for _, item := range defaultGroups {
+			group := item.(map[string]any)
+			labels[group["namespace"].(string)] = group["label"]
+		}
+		for namespace, label := range map[string]any{
+			"https://example.org/": "Alpha 定義",
+			"urn:linked:":          "Linked vocabulary",
+			"urn:linked-iri:":      "Linked vocabulary",
+			"urn:defined:":         "Defining ontology",
+			"urn:member-only:":     nil,
+		} {
+			if actual, found := labels[namespace]; !found || actual != label {
+				t.Errorf("namespace %s label = %v, want %v", namespace, actual, label)
+			}
+		}
+		if got := get(search)["namespace_label"]; got != "Alpha 定義" {
+			t.Error("inventory and resources labels differ", got)
+		}
+		named := get("inventory?graph=urn%3Apublic")["vocabularies"].([]any)
+		if len(named) != 1 || named[0].(map[string]any)["label"] != "Named graph vocabulary" {
+			t.Fatalf("named graph metadata is not isolated: %v", named)
+		}
+		native("/api/load-turtle", map[string]string{"turtle": `<https://example.org/> <http://purl.org/dc/terms/title> "A 新しい定義"@ja .`})
+		if got := get(search)["namespace_label"]; got != "A 新しい定義" {
+			t.Error("vocabulary title did not reflect the updated graph", got)
+		}
+	})
 	entries, e := os.ReadDir(p.adapter.cfg.WorkRoot)
 	if e != nil || len(entries) != 0 {
 		t.Fatalf("scratch leak: %v %v", entries, e)

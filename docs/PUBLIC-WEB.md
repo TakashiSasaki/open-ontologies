@@ -16,8 +16,8 @@ source filtering still applies to the separately routed MCP endpoints.
 | Method / route | Arguments | Behavior |
 | --- | --- | --- |
 | GET `status` | optional `graph` | Current triple count, exact engine/API versions, observation time and configured public graphs. |
-| GET `inventory` | optional `graph` | Current triple count, up to 100 vocabulary groups with class/property counts, and up to 50 explicitly declared ontologies with recorded version IRIs. |
-| GET `resources` | optional `graph`, `q`, `kind`, `namespace`, `offset` | Search IRI subjects by label/IRI. `namespace` selects the same declared vocabulary group as `inventory`. 25 results/page, `has_more`, offset at most 10,000, query at most 128 characters. |
+| GET `inventory` | optional `graph` | Current triple count, up to 100 vocabulary groups with class/property counts and optional `label`, and up to 50 explicitly declared ontologies with recorded version IRIs. |
+| GET `resources` | optional `graph`, `q`, `kind`, `namespace`, `offset` | Search IRI subjects by label/IRI. `namespace` selects a declared vocabulary group and returns its optional `namespace_label`. 25 results/page, `has_more`, offset at most 10,000, query at most 128 characters. |
 | GET `resource` | `id`, optional `graph` | Outgoing property/value pairs for one absolute IRI. At most 100 rows; values clipped at 2,000 characters with original length. |
 | POST `calculate` | JSON described below | Operate on supplied text in a disposable worker. Never modifies the shared store. |
 
@@ -29,6 +29,14 @@ a separate live observation, not a transaction spanning pages or status queries.
 The inventory groups declared terms by IRI namespace, by the FIBO family, and by
 OBO identifier prefix. Each IRI counts once per kind. The class/property totals
 cover the returned groups, and `vocabularies_truncated` marks a partial inventory.
+Vocabulary display labels come from the selected graph. The resolver checks the
+namespace IRI, a definition that declares the namespace with
+`vann:preferredNamespaceUri`, and a definition that the namespace identifies via
+`rdfs:isDefinedBy` and that is typed as an ontology or vocabulary. Within each
+source, Japanese, English, untagged text and other languages are preferred in
+that order. Within a language tier, the priority is `dcterms:title`, `dc:title`,
+`rdfs:label`, `skos:prefLabel`. Labels are clipped at 160 characters. The API
+omits the field when it has no local label.
 Blank nodes are displayed with their `_:` marker. They have no stable public IRI.
 
 Read requests use fixed SELECT templates on native `/api/query`, which calls
