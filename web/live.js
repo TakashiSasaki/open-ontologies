@@ -180,13 +180,15 @@
 
   if ($("browse-form")) {
     const parameters = new URLSearchParams(location.search);
-    $("browse-query").value = (parameters.get("q") || "").slice(0, 128);
+    let search = (parameters.get("q") || "").slice(0, 128).trim();
+    $("browse-query").value = search;
     if (["all", "class", "property"].includes(parameters.get("kind"))) $("browse-kind").value = parameters.get("kind");
+    let kind = $("browse-kind").value;
     let graph = parameters.get("graph") || "";
     let namespace = parameters.get("namespace") || "";
     let selected = parameters.get("id") || "";
     const layout = $("resource-detail").parentElement;
-    layout.classList.toggle("resource-first", Boolean(selected && !namespace && !parameters.get("q") && $("browse-kind").value === "all"));
+    layout.classList.toggle("resource-first", Boolean(selected && !namespace && !search && kind === "all"));
     let offset = 0;
     let refreshController;
     let detailController;
@@ -195,8 +197,8 @@
 
     function syncURL() {
       const p = new URLSearchParams();
-      if ($("browse-query").value.trim()) p.set("q", $("browse-query").value.trim());
-      if ($("browse-kind").value !== "all") p.set("kind", $("browse-kind").value);
+      if (search) p.set("q", search);
+      if (kind !== "all") p.set("kind", kind);
       if (graph && graph !== "default") p.set("graph", graph);
       if (namespace) p.set("namespace", namespace);
       if (selected) p.set("id", selected);
@@ -247,12 +249,18 @@
         setMessage($("resource-hint"), data.truncated ? "先頭100件のプロパティ値を表示しています。" : `${data.properties.length}件のプロパティ値。` + (data.properties.length ? "リンクから関係をたどれます。" : "このグラフには、この識別子を主語とするデータがありません。"));
         $("resource-time").textContent = "取得: " + timestamp(data.observed_at);
       } catch (error) {
-        if (error.name !== "AbortError") setMessage($("resource-hint"), fallbackError(error), true);
+        if (!controller.signal.aborted) setMessage($("resource-hint"), fallbackError(error), true);
       }
     }
     async function refresh() {
-      $("browse-namespace-row").hidden = !namespace;
-      $("browse-namespace").textContent = namespace ? "語彙グループ: " + namespace : "";
+      const scopeName = namespace ? shortName(namespace) : "公開グラフ全体";
+      $("browse-scope-name").textContent = scopeName;
+      $("browse-namespace").textContent = namespace;
+      $("browse-namespace").hidden = !namespace;
+      $("browse-clear-namespace").hidden = !namespace;
+      $("browse-search-all").hidden = true;
+      $("browse-pager").hidden = true;
+      $("browse-submit").textContent = namespace ? "範囲内を検索" : "検索";
       refreshController?.abort();
       const controller = refreshController = new AbortController();
       busy = true;
@@ -262,7 +270,7 @@
       $("resource-list").replaceChildren();
       $("browse-page").textContent = "";
       $("live-time").textContent = "";
-      setMessage($("browse-message"), "現在のグラフから検索しています…");
+      setMessage($("browse-message"), namespace ? `${scopeName} 内を検索しています…` : "公開グラフ全体を検索しています…");
       setMessage($("live-status"), "現在のデータを確認しています…");
       try {
         // Sequential requests also keep ordinary page use below the public
@@ -279,7 +287,7 @@
         setMessage($("live-status"), `${status.triples.toLocaleString()} トリプル · 現在の公開グラフ`);
         $("live-time").textContent = "件数の確認: " + timestamp(status.observed_at) + " · 本体 " + status.engine_version;
         const detail = selected ? showDetail() : null;
-        const query = new URLSearchParams({ graph, q: $("browse-query").value.trim(), kind: $("browse-kind").value, offset });
+        const query = new URLSearchParams({ graph, q: search, kind, offset });
         if (namespace) query.set("namespace", namespace);
         const data = await request("resources?" + query, { signal: controller.signal });
         if (controller.signal.aborted) return;
@@ -291,11 +299,14 @@
         }
         hasMore = data.has_more && offset < 10000;
         const range = data.items.length ? `${offset + 1}–${offset + data.items.length}件目` : "該当なし";
-        setMessage($("browse-message"), `${range} · 取得: ${timestamp(data.observed_at)}` + (data.has_more && !hasMore ? "。検索語でさらに絞り込んでください。" : ""));
+        const summary = namespace ? `${scopeName} 内の結果 ${data.items.length ? range : "0件"}` : range;
+        setMessage($("browse-message"), `${summary} · 取得: ${timestamp(data.observed_at)}` + (data.has_more && !hasMore ? "。検索語でさらに絞り込んでください。" : ""));
         $("browse-page").textContent = range;
+        $("browse-pager").hidden = offset === 0 && !hasMore;
+        $("browse-search-all").hidden = !namespace || data.items.length > 0 || offset > 0;
         await detail;
       } catch (error) {
-        if (error.name !== "AbortError") {
+        if (!controller.signal.aborted) {
           setMessage($("browse-message"), fallbackError(error), true);
           setMessage($("live-status"), "最新の取得に失敗しました。再度更新してください。", true);
         }
@@ -307,24 +318,34 @@
         }
       }
     }
-    $("browse-form").addEventListener("submit", (event) => {
-      event.preventDefault();
-      offset = 0;
-      layout.classList.remove("resource-first");
-      if (graph !== $("browse-graph").value) {
-        selected = "";
-        detailController?.abort();
-        $("resource-title").textContent = "リソースの詳細";
-        $("resource-properties").replaceChildren();
-        $("resource-time").textContent = "";
-        $("resource-permalink").hidden = true;
-        setMessage($("resource-hint"), "検索結果からリソースを選んでください。");
-      }
+    function submitSearch() {
+      search = $("browse-query").value.trim();
+      kind = $("browse-kind").value;
       graph = $("browse-graph").value;
+      offset = 0;
+      selected = "";
+      detailController?.abort();
+      layout.classList.remove("resource-first");
+      $("resource-title").textContent = "リソースを選択";
+      $("resource-properties").replaceChildren();
+      $("resource-time").textContent = "";
+      $("resource-permalink").hidden = true;
+      $("resource-permalink").removeAttribute("href");
+      setMessage($("resource-hint"), "一覧からリソースを選ぶと、プロパティと値を表示します。");
       syncURL();
       refresh();
+    }
+    function searchAll() {
+      namespace = "";
+      submitSearch();
+      $("browse-query").focus();
+    }
+    $("browse-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      submitSearch();
     });
-    $("browse-clear-namespace").addEventListener("click", () => { namespace = ""; offset = 0; syncURL(); refresh(); $("browse-query").focus(); });
+    $("browse-clear-namespace").addEventListener("click", searchAll);
+    $("browse-search-all").addEventListener("click", searchAll);
     $("browse-prev").addEventListener("click", () => { offset = Math.max(0, offset - 25); refresh(); });
     $("browse-next").addEventListener("click", () => { offset += 25; refresh(); });
     $("live-refresh").addEventListener("click", refresh);

@@ -73,8 +73,11 @@
 .catalog-links a { display: grid; gap: 6px; padding: 16px; border: 1px solid var(--line); border-radius: 8px; text-decoration: none; background: var(--catalog-surface); }
 .catalog-links a:hover { background: #eaf1e7; }
 .catalog-links span { font-size: .8rem; color: var(--muted); }
-.browse-namespace { padding: 8px 12px; background: #eaf1e7; border: 1px solid var(--line); border-radius: 6px; font-size: .83rem; }
-.browse-namespace button { margin: 3px 0 3px 5px; }
+.browse-namespace { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 9px 16px; padding: 10px 12px; background: #eaf1e7; border: 1px solid var(--line); border-radius: 6px; font-size: .83rem; }
+.browse-namespace > div { min-width: 0; }
+.browse-namespace strong { margin-left: .4em; }
+.browse-namespace code:not([hidden]) { display: block; margin-top: 4px; color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
+.pager[hidden] { display: none; }
 @media (max-width: 760px) {
   .catalog-hero, .catalog-columns { grid-template-columns: 1fr; }
   .catalog-hero { margin-top: 17px; gap: 18px; }

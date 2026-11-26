@@ -1,13 +1,13 @@
 "use strict";
 const PREFIX = "open-ontologies-landing-";
-const CACHE = PREFIX + "2026-11-26-catalog-v1";
+const CACHE = PREFIX + "2026-11-26-catalog-v2";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/favicon.svg", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png", "/icons/apple-touch-icon.png"];
 SHELL.push("/icons/icon-192.png?v=fa15ea310b57");
 SHELL.push("/icons/icon-512.png?v=fa15ea310b57");
 SHELL.push("/icons/icon-maskable-512.png?v=fa15ea310b57");
 SHELL.push("/favicon.ico", "/favicon.ico?v=fa15ea310b57", "/favicon.svg?v=fa15ea310b57", "/icons/apple-touch-icon.png?v=fa15ea310b57");
-SHELL.push("/styles.css?v=20261126-catalog1", "/app.js?v=20261126-catalog1");
-SHELL.push("/live.js", "/live.js?v=20261126-catalog1");
+SHELL.push("/styles.css?v=20261126-catalog2", "/app.js?v=20261126-catalog2");
+SHELL.push("/live.js", "/live.js?v=20261126-catalog2");
 const PAGES = new Set(["/explore/", "/explore/index.html", "/workbench/", "/workbench/index.html", "/", "/index.html", "/guide/", "/guide/index.html", "/tools/", "/tools/index.html", "/status/", "/status/index.html", "/updates/", "/updates/index.html"]);
 for (const path of PAGES) if (!SHELL.includes(path)) SHELL.push(path);
 const ASSETS = new Set(SHELL);

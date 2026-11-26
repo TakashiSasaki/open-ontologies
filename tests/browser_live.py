@@ -63,6 +63,34 @@ def main():
             expect(shared.locator('#browse-namespace')).to_be_visible()
             expect(shared.locator('#browse-kind')).to_have_value('class')
 
+        # A new search explicitly keeps the vocabulary scope but clears the
+        # preceding resource detail. An empty scoped result can be retried
+        # across the graph with the same term and resource type.
+        expect(page.locator('#browse-scope-name')).to_have_text('FIBO')
+        expect(page.locator('#browse-submit')).to_have_text('範囲内を検索')
+        page.locator('#browse-kind').select_option('all')
+        page.locator('#browse-query').fill('foaf')
+        page.locator('#browse-query').press('Enter')
+        expect(page.locator('#browse-message')).to_contain_text('FIBO 内の結果 0件', timeout=15000)
+        expect(page.locator('#resource-title')).to_have_text('リソースを選択')
+        expect(page.locator('#resource-permalink')).to_be_hidden()
+        expect(page.locator('#resource-properties dt')).to_have_count(0)
+        scoped_params = parse_qs(urlsplit(page.url).query)
+        assert scoped_params['q'] == ['foaf'] and scoped_params['namespace'] == params['namespace']
+        assert 'id' not in scoped_params
+
+        page.set_viewport_size({'width':360,'height':844})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=args.output / 'mobile-scoped-empty.png', full_page=True)
+        page.locator('#browse-search-all').press('Enter')
+        expect(page.locator('#browse-scope-name')).to_have_text('公開グラフ全体')
+        expect(page.locator('#browse-query')).to_have_value('foaf')
+        expect(page.locator('#browse-query')).to_be_focused()
+        expect(page.locator('#browse-search-all')).to_be_hidden()
+        expect(page.locator('#resource-list').get_by_role('link', name='Friend of a Friend (FOAF) vocabulary')).to_be_visible(timeout=15000)
+        assert parse_qs(urlsplit(page.url).query) == {'q': ['foaf']}
+        page.set_viewport_size({'width':1400,'height':1000})
+
         page.goto(origin + '/', wait_until='networkidle')
         page.locator('#catalog-query').fill('BFO_0000001')
         page.locator('#catalog-query').press('Enter')
@@ -189,7 +217,7 @@ def main():
         context.set_offline(False)
         assert not any(path.startswith(('/mcp','/api','/health')) for _,path in requests)
         assert not errors,errors
-        result={'browser':browser.version,'live_search_detail_pagination':'passed','private_inference_conversion_download':'passed',
+        result={'browser':browser.version,'live_search_detail_pagination':'passed','scoped_foaf_to_full_graph':'passed','private_inference_conversion_download':'passed',
                 'invalid_input_cancel_and_failure':'passed','local_file_requires_submit':'passed','mobile_widths':[360,390,768],
                 'api_results_cached':False,'offline':'passed','page_errors':errors}
         browser.close()
