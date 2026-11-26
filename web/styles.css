@@ -90,3 +90,25 @@
 @media (max-width: 800px) {
   .explorer-layout.resource-first .resource-detail { order: -1; }
 }
+
+/* Public data contracts */
+.contract-page { padding-block: clamp(28px, 6vw, 64px); }
+.contract-page [hidden] { display: none; }
+.contract-search { grid-template-columns: minmax(0, 2fr) minmax(140px, 1fr) auto; margin-block: 18px; }
+.contract-search input, .contract-search select { margin-top: 6px; }
+.contract-list { margin: 15px 0; padding: 0; list-style: none; }
+.contract-list > li { padding: 16px 4px; border-bottom: 1px solid var(--line); scroll-margin-top: 20px; }
+.contract-list > li:target { background: #eaf1e7; }
+.contract-list h3, .contract-list p { margin: 4px 0 0; }
+.contract-list code, .contract-detail code { color: var(--muted); font-size: .76rem; overflow-wrap: anywhere; }
+.contract-list p, .contract-detail > p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.contract-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 0 0 5px; }
+.contract-name { font-size: 1.12rem; font-weight: 650; overflow-wrap: anywhere; }
+.contract-badge { border: 1px solid var(--line); border-radius: 5px; background: #eaf1e7; padding: 2px 7px; font-size: .8rem; }
+.contract-detail { margin-block: 18px 26px; }
+.contract-detail h2 { font-size: 1.2rem; }
+.contract-documents { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 10px 0 0; padding: 0; list-style: none; }
+@media (max-width: 600px) {
+  .contract-search { grid-template-columns: minmax(0, 1fr) auto; }
+  .contract-search label:first-child { grid-column: 1 / -1; }
+}

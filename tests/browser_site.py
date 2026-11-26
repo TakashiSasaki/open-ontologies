@@ -63,7 +63,7 @@ def verify_upgrade(browser, previous, current, record, inventory):
         active[0] = current.resolve()
         # A pre-existing cache-first worker controls this first new navigation.
         page.reload(wait_until='networkidle')
-        expect(page.locator('header nav a')).to_have_count(7)
+        expect(page.get_by_role('link', name='データ契約', exact=True)).to_be_visible()
         expect(page.locator('#catalog-status')).to_contain_text('ライブ')
         expect(page.locator('#vocabulary-rows tr').first).to_be_visible()
         assert page.locator('script[src*="?v="]').count() == 2
@@ -76,7 +76,7 @@ def verify_upgrade(browser, previous, current, record, inventory):
             const keys=await caches.keys();
             const registration=await navigator.serviceWorker.getRegistration();
             const replaced=keys.some(k=>k.startsWith('open-ontologies-landing-') && !oldKeys.includes(k)) && oldKeys.every(k=>!keys.includes(k));
-            if(replaced && registration?.active?.state === 'activated' && navigator.serviceWorker.controller === registration.active && await caches.match('/workbench/')) return true;
+            if(replaced && registration?.active?.state === 'activated' && navigator.serviceWorker.controller === registration.active && await caches.match('/workbench/') && await caches.match('/contracts/')) return true;
             await new Promise(resolve=>setTimeout(resolve,100));
           }
           throw new Error('New worker did not activate and cache the added page');
@@ -117,7 +117,7 @@ def main():
         inventory = page.request.get(origin + '/web-api/v1/inventory').json()
         assert record['check'] == 'ok'
         expect(page.locator('#catalog-status')).to_contain_text('ライブ')
-        assert len(page.locator('header nav a').all()) == 7
+        expect(page.get_by_role('link', name='データ契約', exact=True)).to_be_visible()
         page.screenshot(path=args.output / 'desktop-home.png', full_page=True)
         page.goto(origin + '/status/', wait_until='networkidle')
         expect(page.locator('[data-check]')).to_contain_text('正常')

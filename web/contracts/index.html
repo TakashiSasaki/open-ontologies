@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#163d38">
+  <meta name="description" content="Open Ontologies に登録されたデータ契約の下書きと確定版を閲覧できます。">
+  <title>データ契約 — Open Ontologies</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/favicon.svg?v=fa15ea310b57" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css?v=20261126-contracts1">
+  <script src="/app.js?v=20261126-contracts1" defer></script>
+  <script src="/contracts.js?v=20261126-contracts1" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">本文へ</a>
+<header class="site-header wrap">
+  <a class="brand" href="/"><img src="/favicon.svg" width="36" height="36" alt="">Open Ontologies</a>
+  <nav aria-label="メイン"><a href="/">カタログ</a><a href="/explore/">リソース検索</a><a href="/contracts/" aria-current="page">データ契約</a><a href="/guide/">MCP 接続</a></nav>
+</header>
+<main id="main" class="wrap contract-page">
+  <p class="breadcrumb" id="contract-back" hidden><a href="/contracts/">データ契約一覧</a></p>
+  <h1 id="contract-title">データ契約</h1>
+  <p id="contract-status" role="status" aria-live="polite">公開データを読み込んでいます…</p>
+  <form id="contract-search" class="filters contract-search" role="search" hidden>
+    <label for="contract-query">契約の名前・定義・IRI<input id="contract-query" type="search" maxlength="128" placeholder="契約名や説明の一部"></label>
+    <label for="contract-state">状態<select id="contract-state"><option value="">すべて</option><option value="draft">下書き</option><option value="released">確定版</option></select></label>
+    <button type="submit" class="button primary">検索</button>
+  </form>
+  <ul class="contract-list" id="contract-list" hidden></ul>
+  <section id="contract-detail" class="resource-detail contract-detail" aria-label="契約の詳細" hidden>
+    <p class="contract-meta"><strong id="contract-edition" class="contract-badge"></strong><span id="contract-updated" class="quiet"></span></p>
+    <p id="contract-description" hidden></p>
+    <dl>
+      <dt>この版の IRI</dt><dd><code id="contract-iri"></code></dd>
+      <dt>語彙の名前空間</dt><dd><a id="contract-namespace"></a></dd>
+      <dt>改訂番号</dt><dd><code id="contract-revision"></code></dd>
+      <dt id="contract-source-label" hidden>出典</dt><dd id="contract-source" hidden></dd>
+    </dl>
+    <h2>定義とサンプル</h2>
+    <ul id="contract-documents" class="contract-documents"></ul>
+  </section>
+  <section id="contract-terms" aria-labelledby="contract-terms-title" hidden>
+    <h2 id="contract-terms-title">登録されている用語</h2>
+    <ul class="contract-list" id="contract-term-list"></ul>
+  </section>
+  <div id="contract-pager" class="pager" hidden>
+    <button type="button" id="contract-prev" class="small-button">← 前へ</button>
+    <span id="contract-page-number"></span>
+    <button type="button" id="contract-next" class="small-button">次へ →</button>
+  </div>
+  <noscript><p>公開データは <a href="/web-api/v1/contracts">データ契約 API</a> から取得できます。</p></noscript>
+</main>
+</body>
+</html>

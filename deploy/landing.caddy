@@ -1,10 +1,10 @@
 (open_ontologies_landing) {
-	@page_alias path /guide /tools /status /updates /explore /workbench
+	@page_alias path /guide /tools /status /updates /explore /workbench /contracts
 	redir @page_alias {path}/ 308
-	@landing path / /index.html /explore/ /explore/index.html /workbench/ /workbench/index.html /live.js /guide/ /guide/index.html /tools/ /tools/index.html /status/ /status/index.html /updates/ /updates/index.html /styles.css /app.js /sw.js /manifest.webmanifest /favicon.svg /favicon.ico /icons/* /server-icons.json /compatibility.json /LICENSE.txt /robots.txt
+	@landing path / /index.html /contracts/* /vocab/* /contracts.js /explore/ /explore/index.html /workbench/ /workbench/index.html /live.js /guide/ /guide/index.html /tools/ /tools/index.html /status/ /status/index.html /updates/ /updates/index.html /styles.css /app.js /sw.js /manifest.webmanifest /favicon.svg /favicon.ico /icons/* /server-icons.json /compatibility.json /LICENSE.txt /robots.txt
 	handle @landing {
 		root * {args[0]}
-		@refresh path / /index.html /explore/* /workbench/* /live.js /guide/* /tools/* /status/* /updates/* /sw.js /manifest.webmanifest /app.js /styles.css /compatibility.json /robots.txt
+		@refresh path / /index.html /contracts/* /vocab/* /contracts.js /explore/* /workbench/* /live.js /guide/* /tools/* /status/* /updates/* /sw.js /manifest.webmanifest /app.js /styles.css /compatibility.json /robots.txt
 		header @refresh Cache-Control "no-store"
 		@manifest path /manifest.webmanifest
 		header @manifest Content-Type "application/manifest+json"
@@ -14,7 +14,21 @@
 		header X-Content-Type-Options nosniff
 		header Referrer-Policy strict-origin-when-cross-origin
 		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'"
-		file_server
+		@vocabulary path /vocab/*
+		header @vocabulary Vary Accept
+		route {
+			@vocabulary_turtle {
+				path_regexp vocabulary_name ^/vocab/([a-z][a-z0-9-]{0,62})$
+				header Accept *text/turtle*
+				method GET
+			}
+			reverse_proxy @vocabulary_turtle 127.0.0.1:18085 {
+				rewrite /web-api/v1/contract-rdf?contract={re.vocabulary_name.1}&part=ontology
+			}
+			@contract_page path /contracts/* /vocab/*
+			rewrite @contract_page /contracts/index.html
+			file_server
+		}
 	}
 }
 
