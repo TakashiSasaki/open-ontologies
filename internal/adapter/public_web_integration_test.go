@@ -185,6 +185,34 @@ func TestPublicWebPinnedEngineIntegration(t *testing.T) {
 	if !bytes.Equal(before, snapshot()) {
 		t.Fatal("private calculations altered shared fixture data")
 	}
+	native("/api/load-turtle", map[string]string{"turtle": `
+@prefix ex: <https://example.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+ex:Dog a owl:Class, rdfs:Class ; skos:prefLabel "Domestic animal" .
+ex:owns a owl:ObjectProperty .
+ex:schema a owl:Ontology ; owl:versionIRI ex:v1, ex:v2 .`})
+	native("/api/update", map[string]string{"query": `INSERT DATA { GRAPH <urn:private> { <urn:secret> a <http://www.w3.org/2002/07/owl#Ontology>, <http://www.w3.org/2002/07/owl#Class> . } }`})
+	inventory := get("inventory")
+	groups := inventory["vocabularies"].([]any)
+	headers := inventory["ontologies"].([]any)
+	if inventory["classes"] != float64(1) || inventory["properties"] != float64(1) || len(groups) != 1 || len(headers) != 1 ||
+		groups[0].(map[string]any)["namespace"] != "https://example.org/" ||
+		len(headers[0].(map[string]any)["version_iris"].([]any)) != 2 {
+		t.Fatalf("wrong vocabulary grouping, duplicate count, versions, or scope: %v", inventory)
+	}
+	search := "resources?kind=class&namespace=" + url.QueryEscape("https://example.org/") + "&q=Domestic"
+	if items := get(search)["items"].([]any); len(items) != 1 || items[0].(map[string]any)["id"] != "https://example.org/Dog" {
+		t.Fatalf("inventory drill-down does not find the counted class: %v", items)
+	}
+	if webRequest(p, "GET", "/web-api/v1/inventory?graph=urn:private", "").Code != http.StatusBadRequest {
+		t.Fatal("private graph inventory allowed")
+	}
+	native("/api/load-turtle", map[string]string{"turtle": `<urn:new:Class> a <http://www.w3.org/2002/07/owl#Class> .`})
+	if get("inventory")["classes"] != float64(2) {
+		t.Fatal("inventory did not reflect a new declaration")
+	}
 	entries, e := os.ReadDir(p.adapter.cfg.WorkRoot)
 	if e != nil || len(entries) != 0 {
 		t.Fatalf("scratch leak: %v %v", entries, e)

@@ -214,22 +214,30 @@ func (p *PublicWeb) status(ctx context.Context, r *http.Request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	rows, e := p.query(ctx, "SELECT (COUNT(*) AS ?count) WHERE { "+scoped(g, "?s ?p ?o")+" }")
+	n, e := p.tripleCount(ctx, g)
 	if e != nil {
 		return nil, e
-	}
-	if len(rows) != 1 {
-		return nil, failed("query_failed", "件数を確認できません。")
-	}
-	n, e := strconv.ParseUint(rdfText(rows[0]["count"]), 10, 64)
-	if e != nil {
-		return nil, failed("query_failed", "件数の応答が不正です。")
 	}
 	return map[string]any{"graph": g, "graphs": p.graphs, "triples": n, "engine_version": p.adapter.cfg.UpstreamVersion,
 		"api_version": p.adapter.Version, "observed_at": time.Now().UTC().Format(time.RFC3339), "scope": "live_public_graph", "read_only": true}, nil
 }
+
+func (p *PublicWeb) tripleCount(ctx context.Context, g string) (uint64, error) {
+	rows, e := p.query(ctx, "SELECT (COUNT(*) AS ?count) WHERE { "+scoped(g, "?s ?p ?o")+" }")
+	if e != nil {
+		return 0, e
+	}
+	if len(rows) != 1 {
+		return 0, failed("query_failed", "件数を確認できません。")
+	}
+	n, e := strconv.ParseUint(rdfText(rows[0]["count"]), 10, 64)
+	if e != nil {
+		return 0, failed("query_failed", "件数の応答が不正です。")
+	}
+	return n, nil
+}
 func (p *PublicWeb) resources(ctx context.Context, r *http.Request) (any, error) {
-	if e := allowedQuery(r, "graph", "q", "kind", "offset"); e != nil {
+	if e := allowedQuery(r, "graph", "q", "kind", "offset", "namespace"); e != nil {
 		return nil, e
 	}
 	g, e := p.graph(r)
@@ -251,21 +259,41 @@ func (p *PublicWeb) resources(ctx context.Context, r *http.Request) (any, error)
 	kind := r.URL.Query().Get("kind")
 	switch kind {
 	case "", "all":
-	case "class":
-		pattern = `?s a ?t . VALUES ?t { <http://www.w3.org/2002/07/owl#Class> <http://www.w3.org/2000/01/rdf-schema#Class> } FILTER(isIRI(?s)) `
-	case "property":
-		pattern = `?s a ?t . VALUES ?t { <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property> <http://www.w3.org/2002/07/owl#ObjectProperty> <http://www.w3.org/2002/07/owl#DatatypeProperty> <http://www.w3.org/2002/07/owl#AnnotationProperty> } FILTER(isIRI(?s)) `
+	case "class", "property":
+		pattern = publicDeclarations + ` FILTER(?kind = ` + rdfString(kind) + `) `
 	default:
 		return nil, bad("未対応の種類です。")
 	}
+	ns := r.URL.Query().Get("namespace")
+	if ns != "" {
+		if !utf8.ValidString(ns) || len(ns) > 4096 {
+			return nil, bad("名前空間の指定が不正です。")
+		}
+		if kind == "" || kind == "all" {
+			pattern = publicDeclarations
+		}
+		pattern += namespaceBinding + ` FILTER(?namespace = ` + rdfString(ns) + `) `
+	}
+	labelPattern := `?s ?labelProperty ?label . VALUES ?labelProperty {
+  <http://www.w3.org/2000/01/rdf-schema#label> <http://www.w3.org/2004/02/skos/core#prefLabel>
+  <http://purl.org/dc/terms/title> <http://purl.org/dc/elements/1.1/title>
+} FILTER(isLiteral(?label))`
 	if q != "" {
 		value := rdfString(strings.ToLower(q))
-		pattern += "FILTER(CONTAINS(LCASE(STR(?s)), " + value + ") || EXISTS { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?text . FILTER(CONTAINS(LCASE(STR(?text)), " + value + ")) }) "
+		matchIRI := "CONTAINS(LCASE(STR(?s)), " + value + ")"
+		matchLabel := "CONTAINS(LCASE(STR(?label)), " + value + ")"
+		if ns == "" && (kind == "" || kind == "all") {
+			// Scan label predicates directly instead of probing them once per
+			// statement in the whole graph when filtering an unrestricted search.
+			pattern = `{ ?s ?p ?o . FILTER(isIRI(?s) && ` + matchIRI + `) } UNION { ` + labelPattern + ` FILTER(isIRI(?s) && ` + matchLabel + `) } `
+		} else {
+			pattern += "FILTER(" + matchIRI + " || EXISTS { " + labelPattern + " FILTER(" + matchLabel + ") }) "
+		}
 	}
 	// Group duplicate subjects before sorting (DISTINCT after sorting is much
 	// slower for subjects with many statements), then limit before label expansion. Label text is clipped in the native
 	// query, so a very large stored literal cannot inflate the public reply.
-	query := fmt.Sprintf("SELECT ?s (SAMPLE(SUBSTR(STR(?label),1,160)) AS ?label) WHERE { { SELECT ?s WHERE { %s } GROUP BY ?s ORDER BY ?s LIMIT %d OFFSET %d } OPTIONAL { %s } } GROUP BY ?s ORDER BY ?s", scoped(g, pattern), publicPageSize+1, offset, scoped(g, "?s <http://www.w3.org/2000/01/rdf-schema#label> ?label"))
+	query := fmt.Sprintf("SELECT ?s (MIN(SUBSTR(STR(?label),1,160)) AS ?label) WHERE { { SELECT ?s WHERE { %s } GROUP BY ?s ORDER BY ?s LIMIT %d OFFSET %d } OPTIONAL { %s } } GROUP BY ?s ORDER BY ?s", scoped(g, pattern), publicPageSize+1, offset, scoped(g, labelPattern))
 	rows, e := p.query(ctx, query)
 	if e != nil {
 		return nil, e
@@ -287,7 +315,7 @@ func subjectPattern(value string) (string, error) {
 	if strings.HasPrefix(value, "_:") {
 		// SPARQL blank-node labels in a query are existential, not stable
 		// references to stored nodes; STR(blank) is not defined by SPARQL.
-		return "", bad("匿名ノードIDはIRIとして検索できません。静的スナップショットの詳細ページを参照してください。")
+		return "", bad("匿名ノードには共有できるIRIがありません。")
 	}
 	iri, e := normalizeIRI(value)
 	if e != nil {
@@ -515,7 +543,7 @@ func (p *PublicWeb) Handler() http.Handler {
 			_ = json.NewEncoder(w).Encode(result)
 		}()
 		route := strings.TrimPrefix(r.URL.Path, "/web-api/v1/")
-		if route != "status" && route != "resources" && route != "resource" && route != "calculate" {
+		if route != "status" && route != "inventory" && route != "resources" && route != "resource" && route != "calculate" {
 			err = &webFault{404, "not_found", "公開されていない操作です。"}
 			return
 		}
@@ -558,6 +586,8 @@ func (p *PublicWeb) Handler() http.Handler {
 		switch route {
 		case "status":
 			result, err = p.status(ctx, r)
+		case "inventory":
+			result, err = p.inventory(ctx, r)
 		case "resources":
 			result, err = p.resources(ctx, r)
 		case "resource":

@@ -16,7 +16,8 @@ source filtering still applies to the separately routed MCP endpoints.
 | Method / route | Arguments | Behavior |
 | --- | --- | --- |
 | GET `status` | optional `graph` | Current triple count, exact engine/API versions, observation time and configured public graphs. |
-| GET `resources` | optional `graph`, `q`, `kind`, `offset` | Search IRI subjects by label/IRI; `kind` = all/class/property. 25 results/page, `has_more`, offset at most 10,000, query at most 128 characters. |
+| GET `inventory` | optional `graph` | Current triple count, up to 100 vocabulary groups with class/property counts, and up to 50 explicitly declared ontologies with recorded version IRIs. |
+| GET `resources` | optional `graph`, `q`, `kind`, `namespace`, `offset` | Search IRI subjects by label/IRI. `namespace` selects the same declared vocabulary group as `inventory`. 25 results/page, `has_more`, offset at most 10,000, query at most 128 characters. |
 | GET `resource` | `id`, optional `graph` | Outgoing property/value pairs for one absolute IRI. At most 100 rows; values clipped at 2,000 characters with original length. |
 | POST `calculate` | JSON described below | Operate on supplied text in a disposable worker. Never modifies the shared store. |
 
@@ -25,9 +26,10 @@ same graph already publicly exported. Unknown graphs are rejected. The service
 never automatically adds named graphs. Classes/properties are filtered by their
 explicit RDF type declarations, not inferred type memberships. Each response is
 a separate live observation, not a transaction spanning pages or status queries.
-Blank nodes are displayed with their `_:` marker, but cannot be searched as if
-they were stable IRIs: SPARQL query blank labels are existential, and `STR(blank)`
-is undefined. The static canonical export supports their detail navigation.
+The inventory groups declared terms by IRI namespace, by the FIBO family, and by
+OBO identifier prefix. Each IRI counts once per kind. The class/property totals
+cover the returned groups, and `vocabularies_truncated` marks a partial inventory.
+Blank nodes are displayed with their `_:` marker. They have no stable public IRI.
 
 Read requests use fixed SELECT templates on native `/api/query`, which calls
 `GraphStore.sparql_select` directly. Unlike MCP `onto_query`, it does not call
