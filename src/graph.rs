@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Fabio Rovai
 // SPDX-License-Identifier: MIT
+// Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
 
 use std::collections::BTreeSet;
 use std::io::Cursor;
@@ -331,9 +332,9 @@ impl GraphStore {
                 let metadata =
                     conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let rules = crate::policy::read_rules(&metadata)?;
-                self.write_checked(&rules, Some(&metadata), f)
+                self.write_checked(&rules, Some(&metadata), f, || Ok(()))
             }
-            PolicyBinding::Unbound => self.write_checked(&[], None, f),
+            PolicyBinding::Unbound => self.write_checked(&[], None, f, || Ok(())),
         }
     }
 
@@ -342,6 +343,7 @@ impl GraphStore {
         rules: &[crate::policy::PolicyRule],
         conn: Option<&rusqlite::Connection>,
         f: impl FnOnce(&mut Transaction<'_>, Option<&rusqlite::Connection>) -> anyhow::Result<T>,
+        before_commit: impl FnOnce() -> anyhow::Result<()>,
     ) -> anyhow::Result<T> {
         let before = (!rules.is_empty()).then(|| self.store.snapshot());
         let mut tx = self.store.start_transaction()?;
@@ -388,8 +390,92 @@ impl GraphStore {
                 serde_json::to_string(&report)?
             );
         }
+        before_commit()?;
         tx.commit()?;
         Ok(result)
+    }
+
+    /// Authorize a clear before reversible cache removal. Keep the shared
+    /// metadata mutex through publication and any synchronous-failure recovery:
+    /// every governed writer uses this same authority, so compensation cannot
+    /// undo an interleaved graph write. Callbacks must not reacquire that mutex.
+    /// This is not a distributed crash-durability protocol.
+    pub(crate) fn clear_with_metadata<R>(
+        &self,
+        db: &StateDb,
+        remove_cache: impl FnOnce(&rusqlite::Connection) -> anyhow::Result<R>,
+        restore_cache: impl FnOnce(R) -> anyhow::Result<()>,
+    ) -> anyhow::Result<R> {
+        self.bind_policy_db(db.clone());
+        let binding = self
+            .policy_db
+            .read()
+            .map_err(|_| anyhow::anyhow!("policy binding poisoned"))?
+            .clone();
+        anyhow::ensure!(
+            matches!(binding, PolicyBinding::Bound(ref bound) if bound.same_connection(db)),
+            "graph has conflicting policy authorities"
+        );
+        let mut conn = db.conn();
+        let metadata = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let rules = crate::policy::read_rules(&metadata)?;
+        // Read everything needed for compensation before external effects;
+        // include empty/blank named graphs and preserve stored term identity.
+        let quads = self.store.iter().collect::<Result<Vec<_>, _>>()?;
+        let names = self.store.named_graphs().collect::<Result<Vec<_>, _>>()?;
+        let mut removed = None;
+        let result = self
+            .write_checked(
+                &rules,
+                Some(&metadata),
+                |tx, _| {
+                    tx.clear()?;
+                    Ok(())
+                },
+                || {
+                    removed = Some(remove_cache(&metadata)?);
+                    Ok(())
+                },
+            )
+            .and_then(|()| {
+                // Do not consume the Transaction on failure: SQLite normally keeps
+                // BEGIN IMMEDIATE active after a failed COMMIT, freezing policies
+                // during compensation too. Some errors (e.g. FULL) auto-rollback;
+                // the still-held StateDb mutex nevertheless excludes graph writers.
+                // Crucially, RDF publication happened before releasing this freeze.
+                metadata.execute_batch("COMMIT").map_err(anyhow::Error::from)
+            });
+        match result {
+            Ok(()) => Ok(removed.expect("successful clear prepared its cache removal")),
+            Err(mut error) => {
+                if let Some(removed) = removed {
+                    let restore_rdf = (|| -> anyhow::Result<()> {
+                        let mut tx = self.store.start_transaction()?;
+                        for quad in &quads {
+                            tx.insert(quad);
+                        }
+                        for name in &names {
+                            tx.insert_named_graph(name);
+                        }
+                        tx.commit()?;
+                        Ok(())
+                    })();
+                    if let Err(recovery) = restore_rdf {
+                        error = error.context(format!("failed to restore cleared RDF: {recovery:#}"));
+                    }
+                    // Attempt both recoveries even if one storage engine fails.
+                    if let Err(recovery) = restore_cache(removed) {
+                        error = error.context(format!("failed to restore cache: {recovery:#}"));
+                    }
+                }
+                if !metadata.is_autocommit()
+                    && let Err(rollback) = metadata.rollback()
+                {
+                    error = error.context(format!("failed to roll back metadata: {rollback:#}"));
+                }
+                Err(error)
+            }
+        }
     }
 
     pub fn triple_count(&self) -> usize {
@@ -410,6 +496,16 @@ impl GraphStore {
     /// Load RDF content in a specified format (Turtle, RDF/XML, etc.)
     pub fn load_content(&self, content: &str, format: RdfFormat) -> anyhow::Result<usize> {
         self.load_content_with_base(content, format, None)
+    }
+
+    /// Replace the active dataset with RDF content after parsing the entire input.
+    /// A parse failure leaves the current dataset untouched.
+    pub(crate) fn replace_content(
+        &self,
+        content: &str,
+        format: RdfFormat,
+    ) -> anyhow::Result<usize> {
+        self.load_content_with_base_mode(content, format, None, true)
     }
 
     /// Load RDF content with an optional base IRI for resolving relative IRIs.
@@ -1010,7 +1106,14 @@ impl GraphStore {
                 && !STRSTARTS(STR(?p), \"http://www.w3.org/2000/01/rdf-schema#\")
                 && !STRSTARTS(STR(?p), \"http://www.w3.org/2002/07/owl#\"))
         }";
-        let individual_query = "SELECT (COUNT(DISTINCT ?i) AS ?count) WHERE { ?i a ?c . FILTER(?c != <http://www.w3.org/2002/07/owl#Class> && ?c != <http://www.w3.org/2000/01/rdf-schema#Class> && ?c != <http://www.w3.org/2002/07/owl#ObjectProperty> && ?c != <http://www.w3.org/2002/07/owl#DatatypeProperty> && ?c != <http://www.w3.org/2002/07/owl#Ontology>) }";
+        let individual_query = "SELECT (COUNT(DISTINCT ?i) AS ?count) WHERE {
+            ?i a ?c .
+            FILTER(?c = <http://www.w3.org/2002/07/owl#NamedIndividual>
+                || ?c = <http://www.w3.org/2002/07/owl#Thing>
+                || (!STRSTARTS(STR(?c), \"http://www.w3.org/1999/02/22-rdf-syntax-ns#\")
+                    && !STRSTARTS(STR(?c), \"http://www.w3.org/2000/01/rdf-schema#\")
+                    && !STRSTARTS(STR(?c), \"http://www.w3.org/2002/07/owl#\")))
+        }";
 
         let count_from_query = |q: &str| -> usize {
             let Ok(prepared) = SparqlEvaluator::new().parse_query(q) else {
@@ -1733,6 +1836,89 @@ impl GraphStore {
 mod native_policy_transaction_tests {
     use super::*;
     use crate::policy::{self, PolicyRule};
+
+    #[test]
+    fn failed_clear_commit_recovers_before_releasing_writer_and_policy_locks() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let db = StateDb::open(&path).unwrap();
+        let other = StateDb::open(&path).unwrap();
+        other.conn().busy_timeout(Duration::ZERO).unwrap();
+        let graph = Arc::new(GraphStore::new());
+        graph.load_nquads("<urn:before> <urn:p> <urn:o> <urn:g> .").unwrap();
+        graph.bind_policy_db(db.clone());
+        policy::register_rule(&db, &PolicyRule {
+            name: "gate".into(),
+            effect: "deny".into(),
+            condition: "ASK { FILTER(false) }".into(),
+            description: None,
+        }).unwrap();
+        db.conn().execute_batch(
+            "CREATE TABLE commit_parent (id INTEGER PRIMARY KEY);
+             INSERT INTO commit_parent VALUES (1);
+             CREATE TABLE commit_child (
+                 id INTEGER REFERENCES commit_parent(id) DEFERRABLE INITIALLY DEFERRED
+             );
+             INSERT INTO commit_child VALUES (1);"
+        ).unwrap();
+        let before = graph.all_quads().unwrap();
+        let (start_tx, start_rx) = mpsc::channel();
+        let (attempt_tx, attempt_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let writer = {
+            let graph = graph.clone();
+            std::thread::spawn(move || {
+                start_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                attempt_tx.send(()).unwrap();
+                done_tx.send(graph.load_nquads("<urn:concurrent> <urn:p> <urn:o> <urn:other> .")).unwrap();
+            })
+        };
+        let assert_policy_frozen = || {
+            let error = other.conn().execute(
+                "UPDATE policy_rules SET condition = 'ASK { FILTER(true) }' WHERE name = 'gate'", []
+            ).unwrap_err();
+            assert!(matches!(error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)));
+        };
+        let mut recovered = false;
+        let error = graph.clear_with_metadata(
+            &db,
+            |conn| {
+                assert_eq!(conn.execute("DELETE FROM commit_parent", [])?, 1);
+                assert_policy_frozen();
+                start_tx.send(()).unwrap();
+                attempt_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                assert!(done_rx.recv_timeout(Duration::from_millis(30)).is_err());
+                Ok(())
+            },
+            |()| {
+                // COMMIT has failed and RDF compensation has finished, but the
+                // original BEGIN IMMEDIATE and shared writer mutex remain held.
+                assert_eq!(graph.all_quads().unwrap(), before);
+                assert_policy_frozen();
+                assert!(matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+                recovered = true;
+                Ok(())
+            },
+        ).unwrap_err();
+        assert!(matches!(error.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(code, _))
+                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY));
+        assert!(recovered);
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap(), 1);
+        writer.join().unwrap();
+        assert_eq!(graph.triple_count(), 2, "a concurrent write must survive compensation");
+        assert!(graph.all_quads().unwrap().iter().any(|quad| quad.0 == "<urn:before>"));
+        assert!(db.conn().is_autocommit());
+        assert_eq!(other.conn().execute(
+            "UPDATE policy_rules SET condition = 'ASK { FILTER(true) }' WHERE name = 'gate'", []
+        ).unwrap(), 1);
+        assert!(graph.clear().unwrap_err().to_string().contains("policy_denied"));
+    }
+
     #[test]
     fn independent_sqlite_connection_cannot_change_rules_during_graph_commit() {
         let dir = tempfile::tempdir().unwrap();

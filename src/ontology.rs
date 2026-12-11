@@ -292,13 +292,14 @@ impl OntologyService {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?
         };
-        anyhow::ensure!(
-            matches!(format.as_str(), "nquads" | "ntriples"),
-            "unsupported saved version format: {format}"
-        );
-        // N-Triples is a subset of N-Quads. Parse before replacing, then check
-        // only the actual final delta in a single native write transaction.
-        let count = store.replace_nquads(&content)?;
+        let rdf_format = match format.as_str() {
+            "nquads" => RdfFormat::NQuads,
+            "ntriples" => RdfFormat::NTriples,
+            _ => anyhow::bail!("unsupported saved version format: {format}"),
+        };
+        // Parse before replacing, then authorize the actual final delta in
+        // one governed transaction, after releasing the metadata read lock.
+        let count = store.replace_content(&content, rdf_format)?;
         Ok(serde_json::json!({
             "ok": true,
             "label": label,

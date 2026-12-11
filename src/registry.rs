@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Fabio Rovai
 // SPDX-License-Identifier: MIT
+// Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
 
 //! Ontology registry with TTL-based eviction and on-demand reload.
 //!
@@ -330,12 +331,18 @@ impl OntologyRegistry {
     /// The cache file is preserved unless `delete_cache` is true.
     pub fn unload(&self, delete_cache: bool) -> Result<Option<String>> {
         let mut active = self.active.lock().unwrap();
-        let Some(entry) = active.take() else { return Ok(None) };
-        self.graph.clear()?;
+        let Some(name) = active.as_ref().map(|entry| entry.name.clone()) else {
+            return Ok(None);
+        };
+        // Authorize the staged clear before deleting the cache; a deletion
+        // failure must still abort before the graph is published (#389).
         if delete_cache {
-            self.cache.remove(&entry.name)?;
+            self.cache.remove_with_clear(&name, &self.graph)?;
+        } else {
+            self.graph.clear()?;
         }
-        Ok(Some(entry.name))
+        active.take();
+        Ok(Some(name))
     }
 
     /// Unload a specific named ontology.

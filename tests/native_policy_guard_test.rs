@@ -170,6 +170,97 @@ fn persistent_store_denial_survives_reopening() {
 }
 
 #[test]
+fn policy_denied_unload_preserves_cache_index_active_slot_and_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = StateDb::open(&dir.path().join("state.db")).unwrap();
+    let graph = Arc::new(GraphStore::new());
+    graph.bind_policy_db(db.clone());
+    let source = dir.path().join("protected.ttl");
+    std::fs::write(&source, "<urn:org> a <urn:Organization> .").unwrap();
+    let registry = Arc::new(
+        open_ontologies::registry::OntologyRegistry::new(
+            graph.clone(),
+            db.clone(),
+            open_ontologies::config::CacheConfig {
+                dir: dir.path().join("cache").to_string_lossy().into_owned(),
+                idle_ttl_secs: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    let loaded = registry
+        .load_file(source.to_str().unwrap(), Default::default())
+        .unwrap();
+    let cache_before = std::fs::read(&loaded.cache_path).unwrap();
+    let rows_before = registry.list_cached().unwrap();
+    let graph_before = graph.serialize("nquads").unwrap();
+    policy::register_rule(
+        &db,
+        &PolicyRule {
+            name: "deny_unload".into(),
+            effect: "deny".into(),
+            condition: "ASK { {target} a <urn:Organization> }".into(),
+            description: None,
+        },
+    )
+    .unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = {
+        let registry = registry.clone();
+        std::thread::spawn(move || tx.send(registry.unload(true)).unwrap())
+    };
+    let error = rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("unload must not reacquire the policy metadata lock")
+        .unwrap_err();
+    worker.join().unwrap();
+    assert!(error.to_string().contains("policy_denied"), "{error:#}");
+    assert_eq!(graph.serialize("nquads").unwrap(), graph_before);
+    assert_eq!(registry.status()["active"]["name"], loaded.name);
+    assert_eq!(
+        registry.list_cached().unwrap(),
+        rows_before,
+        "a rejected clear must not remove the ontology_cache row"
+    );
+    assert_eq!(
+        std::fs::read(&loaded.cache_path).ok(),
+        Some(cache_before),
+        "a rejected clear must not delete the compile cache"
+    );
+
+    // A later authorized clear must not deadlock on the shared connection,
+    // and must commit the metadata deletion rather than roll it back on drop.
+    policy::register_rule(
+        &db,
+        &PolicyRule {
+            name: "deny_unload".into(),
+            effect: "deny".into(),
+            condition: "ASK { FILTER(false) }".into(),
+            description: None,
+        },
+    )
+    .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = {
+        let registry = registry.clone();
+        std::thread::spawn(move || tx.send(registry.unload(true)).unwrap())
+    };
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(3))
+            .expect("authorized unload must not reacquire the metadata lock")
+            .unwrap(),
+        Some(loaded.name),
+    );
+    worker.join().unwrap();
+    assert_eq!(graph.triple_count(), 0);
+    assert!(registry.status()["active"].is_null());
+    assert!(registry.cache().get("protected").unwrap().is_none());
+    assert!(!std::path::Path::new(&loaded.cache_path).exists());
+}
+
+#[test]
 fn rollback_releases_metadata_and_replaces_atomically() {
     let (db, graph) = fixture();
     OntologyService::save_version(&db, &graph, "before").unwrap();
@@ -189,13 +280,16 @@ fn rollback_releases_metadata_and_replaces_atomically() {
     };
     assert!(rollback("before").is_ok());
     assert_eq!(graph.triple_count(), 2);
-    for (label, content) in [
-        ("malformed", "<urn:free> <urn:p> <urn:o> .\nnot RDF"),
-        ("denied", "<urn:org> <urn:p> <urn:o> ."),
+    for (label, content, format) in [
+        ("malformed", "<urn:free> <urn:p> <urn:o> .\nnot RDF", "nquads"),
+        ("denied", "<urn:org> <urn:p> <urn:o> .", "nquads"),
+        // Do not accept a named graph in a snapshot labelled N-Triples.
+        ("wrong-format", "<urn:free> <urn:p> <urn:o> <urn:g> .", "ntriples"),
+        ("denied-legacy", "<urn:org> <urn:p> <urn:o> .", "ntriples"),
     ] {
         db.conn().execute(
-            "INSERT INTO ontology_versions (label,triple_count,content,format) VALUES (?1,1,?2,'nquads')",
-            rusqlite::params![label,content],
+            "INSERT INTO ontology_versions (label,triple_count,content,format) VALUES (?1,1,?2,?3)",
+            rusqlite::params![label,content,format],
         ).unwrap();
         assert!(rollback(label).is_err());
         assert_eq!(graph.triple_count(), 2);

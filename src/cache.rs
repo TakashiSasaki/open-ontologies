@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Fabio Rovai
 // SPDX-License-Identifier: MIT
+// Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
 
 //! Compile cache for ontology files.
 //!
@@ -24,7 +25,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use crate::state::StateDb;
 
@@ -283,6 +284,37 @@ pub struct CacheManager {
     db: StateDb,
 }
 
+/// Retain the original inode until the coordinated RDF/metadata commit succeeds.
+/// Restoration must never overwrite a cache replaced by an independent writer.
+struct RemovedCacheFile {
+    path: PathBuf,
+    recovery_path: PathBuf,
+}
+
+impl RemovedCacheFile {
+    fn restore(self) -> Result<()> {
+        fs::hard_link(&self.recovery_path, &self.path).with_context(|| {
+            format!(
+                "cannot restore {}; recovery file retained at {}",
+                self.path.display(),
+                self.recovery_path.display()
+            )
+        })?;
+        self.discard_recovery();
+        Ok(())
+    }
+
+    fn discard_recovery(self) {
+        if let Err(error) = fs::remove_file(&self.recovery_path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            // The logical removal/restoration already succeeded. Report a
+            // redundant recovery-link leak, not a false failed unload.
+            tracing::warn!(path = %self.recovery_path.display(), %error, "cache recovery link cleanup failed");
+        }
+    }
+}
+
 impl CacheManager {
     pub fn new(cache_dir: PathBuf, db: StateDb) -> Result<Self> {
         fs::create_dir_all(&cache_dir)
@@ -422,11 +454,91 @@ impl CacheManager {
     pub fn remove(&self, name: &str) -> Result<()> {
         let entry = self.get(name)?;
         if let Some(e) = &entry {
-            let _ = fs::remove_file(&e.cache_path);
+            Self::remove_cache_file(&e.cache_path)?;
         }
         let conn = self.db.conn();
         conn.execute("DELETE FROM ontology_cache WHERE name = ?1", params![name])?;
         Ok(())
+    }
+
+    /// Keep the active graph and cache on policy, deletion, or COMMIT failure.
+    pub(crate) fn remove_with_clear(
+        &self,
+        name: &str,
+        graph: &crate::graph::GraphStore,
+    ) -> Result<()> {
+        let removed = graph.clear_with_metadata(
+            &self.db,
+            |conn| {
+                let path: Option<String> = conn
+                    .query_row(
+                        "SELECT cache_path FROM ontology_cache WHERE name = ?1",
+                        params![name],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                // A rejected DELETE cannot destroy the file. Retain recovery
+                // storage through the later, independently fallible COMMIT.
+                conn.execute("DELETE FROM ontology_cache WHERE name = ?1", params![name])?;
+                path.map(|path| Self::remove_cache_file_reversibly(&path))
+                    .transpose()
+                    .map(Option::flatten)
+            },
+            |removed| match removed {
+                Some(removed) => removed.restore(),
+                None => Ok(()),
+            },
+        )?;
+        if let Some(removed) = removed {
+            removed.discard_recovery();
+        }
+        Ok(())
+    }
+
+    fn remove_cache_file_reversibly(path: &str) -> Result<Option<RemovedCacheFile>> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static REMOVE_SEQ: AtomicU64 = AtomicU64::new(0);
+        let path_obj = Path::new(path);
+        loop {
+            let seq = REMOVE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let recovery_path =
+                path_obj.with_extension(format!("nq.{}.{}.unloading", std::process::id(), seq));
+            match fs::hard_link(path_obj, &recovery_path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!(
+                            "failed to stage ontology cache file {} for removal",
+                            path_obj.display()
+                        )
+                    });
+                }
+            }
+            let removed = RemovedCacheFile {
+                path: path_obj.to_path_buf(),
+                recovery_path,
+            };
+            if let Err(error) = Self::remove_cache_file(path) {
+                removed.discard_recovery();
+                return Err(error);
+            }
+            return Ok(Some(removed));
+        }
+    }
+
+    fn remove_cache_file(path: &str) -> Result<()> {
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err).with_context(|| {
+                format!(
+                    "failed to remove ontology cache file {}",
+                    Path::new(path).display()
+                )
+            }),
+        }
     }
 
     /// List all cache entries.
@@ -477,6 +589,26 @@ pub fn require_path(path: &Option<String>) -> Result<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_removal_recovery_does_not_overwrite_a_concurrent_cache_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.nq");
+        fs::write(&path, b"original bytes").unwrap();
+        let removed = CacheManager::remove_cache_file_reversibly(path.to_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let recovery_path = removed.recovery_path.clone();
+        CacheManager::atomic_write(&path, "concurrent replacement").unwrap();
+
+        let error = removed.restore().unwrap_err();
+        assert!(
+            error.to_string().contains("recovery file retained"),
+            "{error:#}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"concurrent replacement");
+        assert_eq!(fs::read(&recovery_path).unwrap(), b"original bytes");
+    }
 
     #[test]
     fn sha256_known_vector() {

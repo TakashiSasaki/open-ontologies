@@ -1,18 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Fabio Rovai
 // SPDX-License-Identifier: MIT
+// Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use rmcp::{
-    ServerHandler, RoleServer, tool, tool_handler, tool_router,
+    ServerHandler, RoleServer, service::RequestContext, tool, tool_handler, tool_router,
     prompt, prompt_handler, prompt_router,
     handler::server::{tool::ToolRouter, router::prompt::PromptRouter, wrapper::Parameters},
     model::{
-        ServerCapabilities, ServerInfo, Tool,
-        PromptMessage, PromptMessageRole, GetPromptResult,
-        GetPromptRequestParams, PaginatedRequestParams, ListPromptsResult,
+        Implementation, ServerCapabilities, ServerConfig, Tool,
+        PromptMessage, Role, GetPromptResult, ProtocolVersion,
     },
-    service::RequestContext,
 };
 use crate::config::expand_tilde;
 use crate::graph::GraphStore;
@@ -29,6 +28,9 @@ pub struct OpenOntologiesServer {
     db: StateDb,
     graph: Arc<GraphStore>,
     session_id: String,
+    /// Only initialize on this handler establishes its HTTP session state.
+    initialized: Arc<AtomicBool>,
+    http_session_required: bool,
     governance_webhook: Option<String>,
     /// Registry tracking the active ontology + compile cache + TTL eviction.
     registry: Arc<crate::registry::OntologyRegistry>,
@@ -245,6 +247,8 @@ impl OpenOntologiesServer {
             db,
             graph,
             session_id,
+            initialized: Arc::new(AtomicBool::new(false)),
+            http_session_required: true,
             governance_webhook,
             registry,
             ontology_dirs: Arc::new(ontology_dirs),
@@ -254,6 +258,14 @@ impl OpenOntologiesServer {
             #[cfg(feature = "embeddings")]
             text_embedder,
         }
+    }
+
+    /// Match the HTTP transport's explicit stateful/stateless configuration.
+    /// Disabling this preserves request-local registry/lineage/embedding state,
+    /// not a session shared across stateless factory invocations.
+    pub fn with_http_session_requirement(mut self, required: bool) -> Self {
+        self.http_session_required = required;
+        self
     }
 
     /// Return the list of all registered tool definitions.
@@ -336,7 +348,7 @@ impl OpenOntologiesServer {
         }
     }
 
-    #[tool(name = "onto_convert", description = "Convert an ontology file to turtle, ntriples, rdfxml, nquads, trig or ofn (OWL 2 functional syntax). Reads every format onto_load reads, OFN included, so this also turns an OFN document into RDF and back. `to: \"ofn\"` writes the inverse of the reader's W3C mapping, one axiom per line, in a byte-identical order on every run, and returns JSON: `content` (or `path` when `output` is given) plus `constructs_not_exported`, which names and counts every triple that maps back to no OWL 2 axiom (an unrecognised blank-node structure, a malformed rdf:List, a reserved-vocabulary triple outside any axiom) instead of dropping it, and `constructs_not_round_trippable` for what was written but will not read back as the same graph.")]
+    #[tool(name = "onto_convert", description = "Convert an ontology file to turtle, ntriples, rdfxml, nquads, trig, jsonld or ofn (OWL 2 functional syntax). Reads every format onto_load reads, OFN included, so this also turns an OFN document into RDF and back. `to: \"ofn\"` writes the inverse of the reader's W3C mapping, one axiom per line, in a byte-identical order on every run, and returns JSON: `content` (or `path` when `output` is given) plus `constructs_not_exported`, which names and counts every triple that maps back to no OWL 2 axiom (an unrecognised blank-node structure, a malformed rdf:List, a reserved-vocabulary triple outside any axiom) instead of dropping it, and `constructs_not_round_trippable` for what was written but will not read back as the same graph.")]
     async fn onto_convert(&self, Parameters(input): Parameters<OntoConvertInput>) -> String {
         if crate::ofn_writer::is_ofn_format(&input.to) {
             return match crate::ofn_writer::convert_file(&input.path) {
@@ -446,22 +458,23 @@ impl OpenOntologiesServer {
             .collect();
         let total = filtered.len();
 
-        // Snapshot cached names + currently active name for is_cached / is_active.
-        let cached_names: std::collections::HashSet<String> = self
+        // Snapshot cached source paths + the active source path for per-file
+        // status. Basename-only names are not unique across repository dirs.
+        let cached_paths: std::collections::HashSet<std::path::PathBuf> = self
             .registry
             .cache()
             .list()
             .unwrap_or_default()
             .into_iter()
-            .map(|e| e.name)
+            .map(|e| crate::repo::canonical_path(std::path::Path::new(&e.source_path)))
             .collect();
-        let active_name = self
+        let active_path = self
             .registry
             .status()
             .get("active")
-            .and_then(|a| a.get("name"))
+            .and_then(|a| a.get("source_path"))
             .and_then(|n| n.as_str())
-            .map(|s| s.to_string());
+            .map(|s| crate::repo::canonical_path(std::path::Path::new(s)));
 
         let items: Vec<serde_json::Value> = filtered
             .into_iter()
@@ -475,8 +488,9 @@ impl OpenOntologiesServer {
                     "name": e.name,
                     "size": e.size,
                     "mtime": e.mtime_secs,
-                    "is_cached": cached_names.contains(&e.name),
-                    "is_active": active_name.as_deref() == Some(e.name.as_str()),
+                    "is_cached": cached_paths.contains(&crate::repo::canonical_path(&e.path)),
+                    "is_active": active_path.as_ref()
+                        == Some(&crate::repo::canonical_path(&e.path)),
                 })
             })
             .collect();
@@ -1238,7 +1252,10 @@ impl OpenOntologiesServer {
     #[tool(name = "onto_reason_incremental", description = "Derive the consequences of newly added triples WITHOUT recomputing the whole closure. Pass the added triples as N-Triples in `delta`; the engine joins them against the existing closure (semi-naive evaluation), so the work is proportional to what changed rather than to the size of the store. Use after adding facts to an already-materialised graph. Adding SCHEMA axioms (subClassOf, domain, range, inverseOf, equivalentClass) changes what the whole store entails and is refused with an explanation: run onto_reason for those. This path has NO snapshot form: it reads the union of every graph and materialises into the default graph, so over a store that describes its named graphs with the temporal vocabulary (https://open-ontologies.org/temporal#) it is REFUSED unless `all_versions: true` says the union of every version is what you meant. Use onto_reason with valid_at / as_of for a snapshot.")]
     async fn onto_reason_incremental(&self, Parameters(input): Parameters<OntoReasonIncrementalInput>) -> String {
         use crate::reason_incremental::{parse_ntriples, IncrementalReasoner};
-        let delta = parse_ntriples(&input.delta);
+        let delta = match parse_ntriples(&input.delta) {
+            Ok(delta) => delta,
+            Err(e) => return Self::err_json(e),
+        };
         if delta.is_empty() {
             return r#"{"error":"delta parsed to no triples: expected N-Triples"}"#.to_string();
         }
@@ -3460,7 +3477,7 @@ impl OpenOntologiesServer {
             input.domain
         );
         Ok(GetPromptResult::new(vec![
-            PromptMessage::new_text(PromptMessageRole::User, msg),
+            PromptMessage::new_text(Role::User, msg),
         ]).with_description("Build an ontology from a domain description"))
     }
 
@@ -3478,7 +3495,7 @@ impl OpenOntologiesServer {
             input.path
         );
         Ok(GetPromptResult::new(vec![
-            PromptMessage::new_text(PromptMessageRole::User, msg),
+            PromptMessage::new_text(Role::User, msg),
         ]).with_description("Validate and lint an ontology file"))
     }
 
@@ -3496,7 +3513,7 @@ impl OpenOntologiesServer {
             input.old_path, input.new_path
         );
         Ok(GetPromptResult::new(vec![
-            PromptMessage::new_text(PromptMessageRole::User, msg),
+            PromptMessage::new_text(Role::User, msg),
         ]).with_description("Compare two ontology versions"))
     }
 
@@ -3516,7 +3533,7 @@ impl OpenOntologiesServer {
             input.data_path
         );
         Ok(GetPromptResult::new(vec![
-            PromptMessage::new_text(PromptMessageRole::User, msg),
+            PromptMessage::new_text(Role::User, msg),
         ]).with_description("Ingest external data into a loaded ontology"))
     }
 
@@ -3549,7 +3566,7 @@ impl OpenOntologiesServer {
             input.source_path, input.target_path
         );
         Ok(GetPromptResult::new(vec![
-            PromptMessage::new_text(PromptMessageRole::User, msg),
+            PromptMessage::new_text(Role::User, msg),
         ]).with_description("Align two ontologies using hybrid neuro-symbolic matching (structural + LLM adjudication)"))
     }
 
@@ -3558,7 +3575,7 @@ impl OpenOntologiesServer {
     fn explore_ontology(&self) -> Result<GetPromptResult, rmcp::ErrorData> {
         Ok(GetPromptResult::new(vec![
             PromptMessage::new_text(
-                PromptMessageRole::User,
+                Role::User,
                 "Explore the currently loaded ontology:\n\n\
                 1. Call onto_stats to show overview counts\n\
                 2. Call onto_query to list all classes with labels\n\
@@ -3575,13 +3592,45 @@ impl OpenOntologiesServer {
 #[tool_handler(router = self.tool_router)]
 #[prompt_handler(router = self.prompt_router)]
 impl ServerHandler for OpenOntologiesServer {
+    async fn initialize(
+        &self,
+        request: rmcp::model::InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::InitializeResult, rmcp::ErrorData> {
+        let response = self.negotiate_initialize(&request)?;
+        context.peer.set_peer_info(request);
+        self.initialized.store(true, Ordering::Release);
+        Ok(response)
+    }
+
     async fn call_tool(
         &self,
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        // rmcp can route complete per-request _meta through a fresh factory
+        // instance even for a supported legacy revision (and even with a
+        // session header). Its synthetic peer_info is not a real handshake.
+        // Enforce lifecycle here, after rmcp's bounded HTTP/security parsing.
+        if self.http_session_required
+            && context
+                .extensions
+                .get::<axum::http::request::Parts>()
+                .is_some()
+            && !self.initialized.load(Ordering::Acquire)
+        {
+            return Err(rmcp::ErrorData::invalid_request(
+                "tools/call requires an initialized MCP session; send initialize, then use Mcp-Session-Id without inline lifecycle metadata",
+                None,
+            ));
+        }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        let mut result = self.tool_router.call(tcc).await?;
+        let mut response = self.tool_router.call(tcc).await?;
+        // rmcp 3.x also represents input-required continuations. Only complete
+        // tool results contain application output whose error flag we own.
+        let rmcp::model::CallToolResponse::Complete(result) = &mut response else {
+            return Ok(response);
+        };
         if result.content.len() == 1 && result.is_error != Some(true) {
             let content = serde_json::to_value(&result.content[0]).ok();
             if let Some(text) = content
@@ -3594,7 +3643,28 @@ impl ServerHandler for OpenOntologiesServer {
                 result.is_error = Some(true);
             }
         }
-        Ok(result)
+        Ok(response)
+    }
+
+    /// Every protocol revision up to 2025-11-25, the last with an
+    /// `initialize` handshake, and not 2026-07-28.
+    ///
+    /// 2026-07-28 removes sessions, and rmcp serves it over HTTP by calling
+    /// `serve-http`'s factory for every request. This struct holds per-session
+    /// state: the registry's active-ontology slot (in memory only), the
+    /// lineage `session_id`, and the embedding store, which construction
+    /// reloads from SQLite. Built per request, every tool call would start
+    /// with no active ontology, log as a session of its own, and reload every
+    /// stored vector. A client asking for 2026-07-28 is given the supported
+    /// list and can fall back to `initialize`. The version list alone does
+    /// not enforce sessions: rmcp also permits inline lifecycle metadata with
+    /// older revisions, so `call_tool` separately requires a real initialize
+    /// on stateful HTTP handlers. Adding 2026-07-28 needs that state moved out
+    /// of the struct first.
+    fn supported_protocol_versions(&self) -> std::borrow::Cow<'static, [ProtocolVersion]> {
+        std::borrow::Cow::Borrowed(ProtocolVersion::known_up_to(
+            &ProtocolVersion::LATEST_WITH_INITIALIZE,
+        ))
     }
 
     /// The instructions string states the count it MEASURES.
@@ -3605,7 +3675,7 @@ impl ServerHandler for OpenOntologiesServer {
     /// it". They are not advertised any more, so the sentence is now about
     /// what is missing and why, and both numbers are read off the router the
     /// client is about to call.
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         let advertised = self.tool_router.list_all().len();
         let withheld = crate::toolfilter::unavailable_in_this_build();
         let tail = if withheld.is_empty() {
@@ -3637,13 +3707,93 @@ impl ServerHandler for OpenOntologiesServer {
         } else {
             String::new()
         };
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().enable_prompts().build())
-            .with_server_info(rmcp::model::Implementation::new("open-ontologies", crate::BUILD_VERSION))
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_prompts().build())
             .with_instructions(format!(
                 "Open Ontologies: AI-native ontology engine, an RDF/OWL/SPARQL MCP server with \
                  {advertised} tools and 6 workflow prompts for ontology engineering, validation, \
                  comparison, alignment, data ingestion, and exploration.{tail}{profile_tail}"
             ))
+            .with_server_info(Implementation::new(
+                "open-ontologies",
+                crate::BUILD_VERSION,
+            ))
+    }
+}
+
+#[cfg(test)]
+mod repo_list_tests {
+    use super::*;
+
+    #[test]
+    fn repo_list_status_flags_match_source_path_not_file_stem() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first_dir = tmp.path().join("first");
+        let second_dir = tmp.path().join("second");
+        std::fs::create_dir_all(&first_dir).unwrap();
+        std::fs::create_dir_all(&second_dir).unwrap();
+        let first = first_dir.join("catalog.ttl");
+        let second = second_dir.join("catalog.ttl");
+        let ttl = "<urn:subject> <urn:predicate> \"value\" .";
+        std::fs::write(&first, ttl).unwrap();
+        std::fs::write(&second, ttl).unwrap();
+
+        let cache_config = crate::config::CacheConfig {
+            dir: tmp.path().join("cache").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let db = StateDb::open(&tmp.path().join("state.db")).unwrap();
+        let server = OpenOntologiesServer::new_with_repo_options(
+            db,
+            Arc::new(GraphStore::new()),
+            None,
+            Default::default(),
+            cache_config,
+            crate::toolfilter::ToolFilter::default(),
+            vec![tmp.path().to_path_buf()],
+        );
+        server
+            .registry
+            .load_file(&first.to_string_lossy(), Default::default())
+            .unwrap();
+
+        let output = server.onto_repo_list(Parameters(OntoRepoListInput {
+            dir: None,
+            recursive: Some(true),
+            glob: Some("catalog.ttl".to_string()),
+            limit: None,
+            offset: None,
+        }));
+        let output: serde_json::Value = serde_json::from_str(&output).unwrap();
+        let items = output["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        let first_item = items
+            .iter()
+            .find(|item| {
+                item["path"]
+                    .as_str()
+                    .map(|path| {
+                        crate::repo::canonical_path(std::path::Path::new(path))
+                            == crate::repo::canonical_path(&first)
+                    })
+                    .unwrap_or(false)
+            })
+            .unwrap();
+        let second_item = items
+            .iter()
+            .find(|item| {
+                item["path"]
+                    .as_str()
+                    .map(|path| {
+                        crate::repo::canonical_path(std::path::Path::new(path))
+                            == crate::repo::canonical_path(&second)
+                    })
+                    .unwrap_or(false)
+            })
+            .unwrap();
+        assert!(first_item["is_cached"].as_bool().unwrap());
+        assert!(first_item["is_active"].as_bool().unwrap());
+        assert!(!second_item["is_cached"].as_bool().unwrap());
+        assert!(!second_item["is_active"].as_bool().unwrap());
     }
 }
 

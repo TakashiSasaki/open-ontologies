@@ -6,6 +6,20 @@ All notable changes to Open Ontologies are documented here.
 
 ### Added
 
+- **`serve-http` can accept Host names other than localhost on `/mcp`.**
+  rmcp's Host check, which blocks DNS rebinding, has refused every `Host`
+  header except `localhost`, `127.0.0.1` and `::1` with 403 since rmcp 1.4.
+  So a server bound to `0.0.0.0` and reached by its LAN address, a container
+  name, or a public name behind the reverse proxy SECURITY.md recommends
+  could not serve MCP at all, and there was no setting to change that.
+  `[http] allowed_hosts`, `OPEN_ONTOLOGIES_HTTP_ALLOWED_HOSTS`
+  (comma-separated) and `--allowed-host` (repeatable) add names to the
+  loopback three rather than replacing them, so the Studio and local probes
+  keep working. A bare name matches any port, `host:port` one port, and
+  `"*"` turns the check off. At startup `serve-http` prints the list it
+  enforces, and warns when it binds a non-loopback address with no extra
+  name set. `/api` and `/health` never had the check and still do not.
+
 - **An exception to a disjointness can be declared and compiled away, so
   every tool reads one classical ontology** (#347). `exc:exceptFor E` on the
   reified `owl:disjointWith` axiom (`exc:` is
@@ -150,6 +164,188 @@ All notable changes to Open Ontologies are documented here.
   the graph the daemon holds. In memory mode, that local store is empty.
 
 ### Fixed
+
+- **`stats` counts individuals by their type vocabulary, in both engines**
+  (#399, #395). A node counts when it is typed `owl:NamedIndividual` or
+  `owl:Thing`, or has a type outside the RDF, RDFS and OWL vocabularies.
+  Restrictions, property characteristics such as `owl:TransitiveProperty`,
+  annotation properties, datatypes, `owl:AllDisjointClasses` and `owl:Axiom`
+  nodes no longer inflate the count. The Rust engine and
+  `open-ontologies-lite` apply the same rule.
+
+- **The MCP `initialize` reply names the server** (#400, #398). `serverInfo`
+  reported rmcp's crate name and version (`rmcp`, `3.9.0`); it now reports
+  `open-ontologies` and the release version.
+
+- **`onto_repo_list` reports cache and active status for the matching file**
+  (#386). Multiple repository directories can contain the same filename stem;
+  status flags now match the cached and active source paths instead of marking
+  every same-stem entry as cached or active.
+
+- **Overlapping ontology repository roots no longer duplicate the same file**
+  (#387). When a configured directory contains another configured directory,
+  recursive listing now reports the physical ontology once, so loading it by
+  bare stem does not fail with a false ambiguity.
+
+- **OWL-DL discloses data restrictions marked with `owl:onDataRange`** (#388).
+  A restriction remains reported as unmodelled even if its data property has
+  no explicit `owl:DatatypeProperty` declaration.
+
+- **Cache removal reports a cache file it could not delete** (#389). It now
+  reports filesystem deletion failures and preserves the cache index entry
+  instead of claiming success while leaving the file behind. Unloading the
+  active ontology with `delete_cache` removes the cache before it clears the
+  store, so that error leaves the ontology loaded.
+
+- **Ossie `requires` keeps `inf` and `NaN` out of `xsd:decimal` bounds**
+  (#390). Comparisons now accept only decimal numeral syntax for generated
+  `xsd:decimal` facets; IEEE infinity and NaN tokens remain disclosed as
+  unexpressible instead of becoming ill-typed bounds.
+
+- **Incremental reasoning parses the complete N-Triples delta** (#391). Valid
+  end-of-line comments are no longer appended to the object term, and
+  malformed delta input now returns a parse error instead of being silently
+  skipped.
+
+- **`onto_stats` excludes anonymous OWL restrictions from the individual
+  count** (#392). A restriction node is part of a class expression, not an
+  ontology individual; it no longer inflates the count when it is typed
+  `owl:Restriction`.
+
+- **CDC watermark selection compares RFC 3339 timestamps by instant** (#393).
+  Timestamps with differing UTC offsets, including daylight-saving fall-back
+  values, no longer select an earlier watermark by lexical order. Other
+  watermark formats retain string ordering.
+
+- **`onto_save` and `onto_convert` list JSON-LD among their formats** (#394).
+  Both already wrote JSON-LD (`jsonld`), but the format lists shown to callers
+  left it out.
+
+- **`import-schema` writes valid Turtle for SQL identifiers with spaces or
+  quotes** (#384). Table and column names went into prefixed names and labels
+  unescaped, so a quoted identifier such as `"customer archive"` made the
+  generated Turtle unparseable. Characters a Turtle local name cannot hold are
+  now percent-encoded as UTF-8 bytes, and labels are escaped string literals.
+  Names that were already valid local names, including non-ASCII letters and
+  a leading digit, keep the IRIs they had.
+
+- **CSV ingestion rejects a repeated header instead of dropping a column**
+  (#382). Each row became a map keyed by header, so a later column with the
+  same header overwrote the earlier one. The error names the header and its
+  column number.
+
+- **OWL-DL reports name `owl:NegativePropertyAssertion` as unmodelled**
+  (#376). The tableau never read negative property assertions, so a
+  certificate or a clean verdict over a graph that has them was over a
+  weaker axiom set without saying so. They are now listed in
+  `constructs_not_modelled`, and with no clash proved the headline is `null`.
+
+- **OWL-DL no longer reads a data-qualified cardinality as an unqualified
+  one** (#373). A restriction with `owl:onDataRange` had its range replaced by
+  `Top`, so `min 1 xsd:string` and `max 0 xsd:integer` on one data property
+  made the class unsatisfiable. The restriction now stays opaque, and the
+  report still lists datatype restrictions as unmodelled.
+
+- **Negating `owl:maxCardinality 4294967295` no longer overflows** (#374).
+  `n + 1` panicked in debug builds and wrapped to `>= 0` in release builds.
+  It now saturates, so the tableau keeps the large minimum and reports an
+  incomplete result at its node cap.
+
+- **OWL-DL realization reads an object's anonymous intersection types across
+  a role edge** (#370). A `someValuesFrom` filler is now satisfied by a named
+  class asserted inside the object's anonymous `rdf:type` intersection, so an
+  equivalent-class definition realizes the role's subject.
+
+- **A failed version rollback leaves the active graph in place** (#377). The
+  store was cleared before the saved snapshot was parsed, so a corrupt
+  snapshot left it empty. The snapshot is now parsed in full first and then
+  replaces the dataset in one step.
+
+- **`init` reports a malformed `config.toml` instead of falling back to the
+  default embedding settings** (#375). With the `embeddings` feature, the
+  fallback could start a download of the local ONNX model.
+
+- **JSON ingestion rejects shapes it cannot map** (#378). A scalar root used
+  to give zero rows, and non-object items in an array were dropped without a
+  word. Both are now errors, and an array error names the item's index.
+
+- **Rows without an ID get distinct generated subjects** (#379). The fallback
+  ID used only the sub-second nanoseconds, so two rows mapped in the same
+  clock tick shared one subject. It now joins the process ID, the full
+  timestamp and an atomic counter.
+
+- **Reusing an `onto_fol_export` directory removes the previous run's goal
+  files** (#380). A shorter goals list left the old per-goal problems beside
+  the new manifest, and an export with no goals left `goals.json` behind.
+  Only files the exporter writes are removed; anything else in `goals/`
+  stays.
+
+- **OFN conversion refuses named graphs instead of flattening them** (#381).
+  OFN holds one graph, and TriG or N-Quads input with named graphs lost each
+  quad's graph name. TriG with only a default graph still converts.
+
+- **Solver discovery finds Windows executables on `PATH`** (#372). The probe
+  tries the `.EXE` and `.COM` entries of `PATHEXT`, so `z3` finds `z3.exe`.
+  Batch-file extensions are skipped because the solver is launched directly.
+
+- **`reason --profile owl-dl` no longer reports `consistent: true` when the
+  tableau omits an axiom** (#356). When the graph uses an unmodelled construct
+  and no clash was proved, the headline is `null`; a proved clash remains
+  `false`. docs/reasoning.md now says to read `consistent` together with
+  `complete` and `constructs_not_modelled` (#368).
+
+- **The bundled SQLite is 3.54.1, and the minimum Rust is 1.89**
+  (RUSTSEC-2026-0459, CVE-2026-119375, published 30 Oct 2026). SQLite before
+  3.54.0 can return uninitialised page-cache memory when it opens a database
+  together with a `-wal` file whose page size differs from the database's.
+  The binary bundled SQLite 3.46.0 through rusqlite 0.32 and libsqlite3-sys
+  0.30.1. rusqlite moves to 0.41.1, the first release whose libsqlite3-sys
+  (0.39.1) bundles a patched SQLite. rusqlite 0.41 requires Rust 1.89, so
+  `rust-version`, the `msrv` CI job, the README and CONTRIBUTING move from
+  1.88 to 1.89. The only SQLite file this crate opens is its own state
+  database in the data directory (`src/state.rs`).
+
+- **`cargo audit` passes again on main.** Besides RUSTSEC-2026-0459 above,
+  the scheduled audit of 9 Nov 2026 failed on RUSTSEC-2026-0462: rmcp's
+  Streamable HTTP clients before 3.9.0 buffer response bodies with no size
+  limit. The flaw is in rmcp's client features, which this crate never
+  enables; it runs rmcp as a server only. `.cargo/audit.toml` ignores the
+  advisory and records that evidence, until rmcp moves to 3.9. The next
+  entry makes that move, and the ignore is gone again.
+
+- **rmcp moves from 1.4 to 3.9** (GHSA-9pj6-vhgr-3mwh, CVE-2026-63128, rated
+  high; RUSTSEC-2026-0462). Before rmcp 2.0.0 the Streamable HTTP server
+  added a session-table entry for every unauthenticated non-initialize POST
+  and never removed it, so any client that could reach `serve-http` could
+  grow its memory without limit. RustSec does not list that advisory, so
+  `cargo audit` never reported it; Dependabot did. Moving to 3.9 also clears
+  RUSTSEC-2026-0462, so `.cargo/audit.toml` no longer ignores it. Three
+  behaviours change for `serve-http`:
+  - `/mcp` refuses a POST body over 4 MiB with 413, where rmcp 1.4 had no
+    limit. Inline Turtle to `onto_load`, `onto_validate` or `onto_align`
+    counts. `[http] max_request_body_bytes` or
+    `OPEN_ONTOLOGIES_HTTP_MAX_REQUEST_BODY_BYTES` raises it; `/api` keeps
+    axum's 2 MB default.
+  - The server advertises protocol revisions up to 2025-11-25 and refuses
+    2026-07-28 with -32022 and the supported list, so a client falls back to
+    `initialize`. 2026-07-28 has no sessions, and rmcp would build a new
+    server for every request, losing the active ontology and the lineage
+    session each time (see `supported_protocol_versions` in
+    `src/server.rs`). rmcp 1.4 knew no revision past 2025-06-18, so no
+    client loses anything it had.
+  - `server/discover`, which rmcp 3.9 knows as that revision's probe, now
+    passes the stdio handshake guard to rmcp, which answers it and stays
+    open for `initialize`. A probe without the 2026-07-28 `_meta` fields
+    gets -32602 before or after `initialize`, where it got -32601.
+  `[http] stateful_mode` keeps its name and sets rmcp's renamed
+  `legacy_session_mode`.
+
+- **zip moves from 9.0.4 to 9.0.5** (GHSA-m665-v7pm-7grj, CVE-2026-115905,
+  rated critical). zip 9.0.4 and earlier read a different file name from the
+  central directory than from the local header, so a crafted archive can
+  extract to a path its listing does not show. zip reaches this crate only
+  through calamine for XLSX ingest, which reads entries through `ZipArchive`
+  and never extracts to disk. The change is to Cargo.lock alone.
 
 - **Parquet ingest no longer runs through thrift 0.17** (RUSTSEC-2026-0435,
   unbounded allocation in thrift's binary protocol `read_bytes`, published 2
