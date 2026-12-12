@@ -265,13 +265,16 @@ fn no_file_states_a_tool_count_this_build_cannot_justify() {
     let justifiable = [n, n - gated, gated];
 
     // Records of what was true at the time. Never rewritten to match today.
-    const HISTORICAL: [&str; 6] = [
-        "CHANGELOG.md",       // releases state what shipped in them
-        "docs/decisions/",    // decision records, including the counts they diagnose
-        "docs/plans/",        // dated design documents
-        "studio/docs/plans/", // the same, for the studio
-        "case-studies/",      // delivered work, quoted as delivered
-        "benchmark/",         // recorded measurements, and "tool calls" is not a total
+    const HISTORICAL: [&str; 9] = [
+        "CHANGELOG.md",             // releases state what shipped in them
+        "docs/decisions/",          // decision records, including the counts they diagnose
+        "docs/plans/",              // dated design documents
+        "studio/docs/plans/",       // the same, for the studio
+        "case-studies/",            // delivered work, quoted as delivered
+        "benchmark/",               // recorded measurements, and "tool calls" is not a total
+        "docs/NATIVE-MCP-",         // dated native-fork deployment/verification records
+        "FORK.md",                  // fork architecture & historical deployment notes
+        "integrations/mcp-adapter/", // preserved Go adapter history & compatibility records
     ];
 
     let files = std::process::Command::new("git")

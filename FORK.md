@@ -2,27 +2,22 @@
 
 Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
 
-This branch contains native Rust fixes to the upstream MIT-licensed source. The root Dockerfile builds the modified source. The independent
-compatibility proxy, application adapter and public landing page remain separate
-repositories.
+This branch (`native-mcp-improvements`) contains native Rust fixes and Open Ontologies-specific MCP enhancements over the upstream MIT-licensed source (`fabio-rovai/open-ontologies`). The generic compatibility proxy (`mcp-compat-proxy`), the public read-only web API (`open-ontologies-web` preserved under `integrations/mcp-adapter/cmd/open-ontologies-web`), and the public static landing page (`site`) remain separate components.
 
-- Upstream base: `375fbc4789debfb57e9c7dfc6bf0e8db8fb21f9b`, upstream version 2.1.0.
-- Development: `TakashiSasaki/open-ontologies`, `codex/native-mcp-improvements`.
-- Current candidate: `a74f122c88269ec3b2300aae952d52e7d7befa94`.
-- Plan: [docs/NATIVE-MCP-PLAN.md](docs/NATIVE-MCP-PLAN.md).
-- Verification and image identities: [docs/NATIVE-MCP-VERIFICATION.md](docs/NATIVE-MCP-VERIFICATION.md).
+- Initial upstream base: `375fbc4789debfb57e9c7dfc6bf0e8db8fb21f9b`, upstream version 2.1.0 (merged with upstream `fa06a2f6702878f98bcd92a8a208c9d7da445bde`).
+- Development: `TakashiSasaki/open-ontologies`, `native-mcp-improvements` (formerly `codex/native-mcp-improvements`).
+- Integrated adapter history: `integrations/mcp-adapter/` (non-squash subtree merge preserving full adapter history).
+- Historical plan & records: [docs/NATIVE-MCP-PLAN.md](docs/NATIVE-MCP-PLAN.md), [docs/NATIVE-MCP-VERIFICATION.md](docs/NATIVE-MCP-VERIFICATION.md).
 
-## Future implementation policy
+## Current integration policy (2026-12-11+)
 
-The operator's policy, confirmed on 2026-11-05, is to implement improvements in
-the generic compatibility proxy or dedicated Open Ontologies adapter whenever
-those layers can provide the required behavior correctly. This fork is modified
-only when native engine changes are necessary. An existing fork and permission
-to publish it do not change that choice.
+Following the migration off container execution to native host builds, Open Ontologies-specific MCP interface improvements previously built in the dedicated Go adapter (`integrations/mcp-adapter/`) are integrated directly into the Rust engine so clients connect through the generic `mcp-compat-proxy` straight to the native Rust server, while keeping Rust commits clean, host-agnostic, and individually cherry-pickable for upstream pull requests.
 
-For each native proposal, record the guarantee a proxy cannot provide and keep
-the native change to that responsibility. Split mixed improvements across the
-appropriate projects.
+The public read-only website API (`open-ontologies-web`, `/web-api/v1/*`) was created specifically for the public website and stays intentionally separated from the core MCP engine.
+
+## Historical implementation policy (2026-11-05 container era)
+
+The operator's earlier policy on 2026-11-05 (when running the upstream container) was to keep interface improvements in the dedicated Open Ontologies adapter (`adapter-first`) and modify the native fork only for engine guarantees a proxy could not provide. That boundary is retained here as historical provenance for the 2026-11-05 deployment (`a74f122c88269ec3b2300aae952d52e7d7befa94`) and `integrations/mcp-adapter/` history.
 
 ## Implemented engine changes
 
