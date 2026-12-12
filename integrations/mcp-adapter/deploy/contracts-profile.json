@@ -1,0 +1,12 @@
+{
+  "profiles": {
+    "contracts": [
+      "onto_status",
+      "onto_contract_save_draft",
+      "onto_contract_publish",
+      "onto_contract_search",
+      "onto_contract_get",
+      "onto_contract_compare"
+    ]
+  }
+}
