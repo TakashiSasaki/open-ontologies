@@ -258,7 +258,7 @@ impl ContractFault {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContractRef {
     /// Contract slug.
@@ -269,6 +269,38 @@ pub struct ContractRef {
     /// Optional expected revision.
     #[serde(default)]
     pub revision: Option<String>,
+}
+
+impl JsonSchema for ContractRef {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ContractRef".into()
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["contract", "edition"],
+            "properties": {
+                "contract": {
+                    "type": "string",
+                    "description": "Contract slug."
+                },
+                "edition": {
+                    "type": "string",
+                    "description": "draft or a specific release version."
+                },
+                "revision": {
+                    "type": ["string", "null"],
+                    "description": "Optional expected revision."
+                }
+            }
+        })
+    }
 }
 
 impl ContractRef {

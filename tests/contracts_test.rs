@@ -44,6 +44,15 @@ async fn contracts_disabled_by_default_and_opt_in_merges_five_tools() {
     let (_t2, on) = test_server(Some("https://contracts.example"));
     let on_tools = on.list_tool_definitions();
     assert_eq!(on_tools.len(), off_tools.len() + 5);
+    let cmp_tool = on_tools
+        .iter()
+        .find(|t| t.name == "onto_contract_compare")
+        .expect("onto_contract_compare tool");
+    let cmp_schema = serde_json::to_value(&cmp_tool.input_schema).unwrap();
+    assert!(
+        cmp_schema.get("$defs").is_none(),
+        "onto_contract_compare must inline ContractRef without $defs/$ref siblings: {cmp_schema:#}"
+    );
     let status: Value = serde_json::from_str(&on.status_json()).unwrap();
     assert_eq!(status["tools"].as_u64().unwrap() as usize, on_tools.len());
     assert_eq!(
