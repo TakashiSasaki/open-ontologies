@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Deserialize)]
 #[serde(default)]
@@ -17,6 +17,7 @@ pub struct Config {
     pub tools: ToolsConfig,
     pub webhook: WebhookConfig,
     pub http: HttpConfig,
+    pub mcp: McpConfig,
     pub monitor: MonitorConfig,
     pub reasoner: ReasonerConfig,
     pub feedback: FeedbackConfig,
@@ -496,6 +497,38 @@ impl Default for HttpConfig {
     }
 }
 
+/// `[mcp]` — Optional data-contracts catalog, allowed server data roots,
+/// capability inventory file, and private worker limits.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
+pub struct McpConfig {
+    /// Optional `https://host[:port]` origin enabling the opt-in versioned data
+    /// contracts catalog tools. Empty or unset disables contract tools.
+    pub contracts_origin: Option<String>,
+    /// Server-side directory roots permitted for request-scoped file reads
+    /// (defaults to `[data_dir]` when unset).
+    pub data_roots: Vec<String>,
+    /// Optional operator-generated capability inventory JSON file reported by
+    /// `onto_status`.
+    pub capability_file: Option<String>,
+    /// Maximum concurrent request-scoped / bounded private executions (`1..=8`).
+    pub max_private_workers: usize,
+    /// Timeout in seconds for bounded private executions (`1..=300`).
+    pub private_timeout_secs: u64,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            contracts_origin: None,
+            data_roots: Vec::new(),
+            capability_file: None,
+            max_private_workers: 2,
+            private_timeout_secs: 75,
+        }
+    }
+}
+
 /// `[monitor]` — continuous watcher loop.
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default)]
@@ -790,6 +823,103 @@ pub fn resolve_logging_level(cfg: &LoggingConfig) -> String {
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| cfg.level.clone())
+}
+
+/// Resolve the optional contracts catalog HTTPS origin.
+/// Precedence: CLI `--contracts-origin` > `OPEN_ONTOLOGIES_CONTRACTS_ORIGIN` > `[mcp] contracts_origin`.
+pub fn resolve_contracts_origin(cfg: &McpConfig, cli: Option<&str>) -> Result<Option<String>> {
+    let raw = cli
+        .map(str::to_string)
+        .or_else(|| std::env::var("OPEN_ONTOLOGIES_CONTRACTS_ORIGIN").ok())
+        .or_else(|| cfg.contracts_origin.clone());
+    let Some(trimmed) = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        crate::mcp_results::valid_contract_origin(&trimmed),
+        "contracts_origin must be an https:// origin without userinfo, path, query, or fragment: {trimmed}"
+    );
+    Ok(Some(trimmed))
+}
+
+/// Resolve permitted data roots for request-scoped file reads.
+/// Precedence: CLI `--data-root` > `OPEN_ONTOLOGIES_DATA_ROOTS` > `[mcp] data_roots` > `[data_dir]`.
+pub fn resolve_data_roots(cfg: &McpConfig, cli: &[String], data_dir: &Path) -> Vec<PathBuf> {
+    let cli_clean: Vec<String> = cli
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let raw: Vec<String> = if !cli_clean.is_empty() {
+        cli_clean
+    } else if let Ok(env_val) = std::env::var("OPEN_ONTOLOGIES_DATA_ROOTS")
+        && !env_val.trim().is_empty()
+    {
+        env_val
+            .split([':', ';', ','])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else {
+        cfg.data_roots
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    if raw.is_empty() {
+        return vec![data_dir.to_path_buf()];
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let expanded = expand_tilde(&entry);
+        let key = std::fs::canonicalize(&expanded)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| expanded.clone());
+        if seen.insert(key) {
+            out.push(PathBuf::from(expanded));
+        }
+    }
+    out
+}
+
+/// Resolve the optional capability inventory file path.
+/// Precedence: CLI `--capability-file` > `OPEN_ONTOLOGIES_CAPABILITY_FILE` > `[mcp] capability_file`.
+pub fn resolve_capability_file(cfg: &McpConfig, cli: Option<&str>) -> Option<PathBuf> {
+    cli.map(str::to_string)
+        .or_else(|| std::env::var("OPEN_ONTOLOGIES_CAPABILITY_FILE").ok())
+        .or_else(|| cfg.capability_file.clone())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| PathBuf::from(expand_tilde(&s)))
+}
+
+/// Resolve max concurrent private workers (`1..=8`).
+pub fn resolve_max_private_workers(cfg: &McpConfig, cli: Option<usize>) -> Result<usize> {
+    let val = cli
+        .or_else(|| {
+            parse_env_u64("OPEN_ONTOLOGIES_MAX_PRIVATE_WORKERS")
+                .and_then(|n| usize::try_from(n).ok())
+        })
+        .unwrap_or(cfg.max_private_workers);
+    anyhow::ensure!(
+        (1..=8).contains(&val),
+        "max_private_workers must be between 1 and 8 (got {val})"
+    );
+    Ok(val)
+}
+
+/// Resolve private worker execution timeout in seconds (`1..=300`).
+pub fn resolve_private_timeout_secs(cfg: &McpConfig, cli: Option<u64>) -> Result<u64> {
+    let val = cli
+        .or_else(|| parse_env_u64("OPEN_ONTOLOGIES_PRIVATE_TIMEOUT_SECS"))
+        .unwrap_or(cfg.private_timeout_secs);
+    anyhow::ensure!(
+        (1..=300).contains(&val),
+        "private_timeout_secs must be between 1 and 300 (got {val})"
+    );
+    Ok(val)
 }
 
 fn parse_env_u64(var: &str) -> Option<u64> {

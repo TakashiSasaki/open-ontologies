@@ -278,6 +278,23 @@ enum Commands {
         /// CLI > `OPEN_ONTOLOGIES_STORAGE_MODE` env > `[storage] mode`.
         #[arg(long)]
         storage_mode: Option<String>,
+        /// Optional HTTPS origin (`https://host[:port]`) enabling opt-in
+        /// versioned data contracts catalog tools.
+        #[arg(long)]
+        contracts_origin: Option<String>,
+        /// Allowed server-side root directories for request-scoped file reads
+        /// (repeatable or comma-separated; defaults to `--data-dir`).
+        #[arg(long = "data-root", value_name = "DIR", value_delimiter = ',')]
+        data_roots: Vec<String>,
+        /// Optional operator capability inventory JSON file reported in `onto_status`.
+        #[arg(long)]
+        capability_file: Option<String>,
+        /// Maximum concurrent request-scoped / bounded private workers (`1..=8`).
+        #[arg(long)]
+        max_private_workers: Option<usize>,
+        /// Timeout in seconds for bounded private workers (`1..=300`).
+        #[arg(long)]
+        private_timeout_secs: Option<u64>,
     },
     /// Start the MCP server (Streamable HTTP transport)
     ServeHttp {
@@ -337,6 +354,23 @@ enum Commands {
         /// CLI > `OPEN_ONTOLOGIES_STORAGE_MODE` env > `[storage] mode`.
         #[arg(long)]
         storage_mode: Option<String>,
+        /// Optional HTTPS origin (`https://host[:port]`) enabling opt-in
+        /// versioned data contracts catalog tools.
+        #[arg(long)]
+        contracts_origin: Option<String>,
+        /// Allowed server-side root directories for request-scoped file reads
+        /// (repeatable or comma-separated; defaults to `--data-dir`).
+        #[arg(long = "data-root", value_name = "DIR", value_delimiter = ',')]
+        data_roots: Vec<String>,
+        /// Optional operator capability inventory JSON file reported in `onto_status`.
+        #[arg(long)]
+        capability_file: Option<String>,
+        /// Maximum concurrent request-scoped / bounded private workers (`1..=8`).
+        #[arg(long)]
+        max_private_workers: Option<usize>,
+        /// Timeout in seconds for bounded private workers (`1..=300`).
+        #[arg(long)]
+        private_timeout_secs: Option<u64>,
     },
 
     /// Start unix socket server for Tardygrada fact grounding
@@ -2041,6 +2075,77 @@ fn build_tool_filter(
     })
 }
 
+fn build_mcp_runtime_options(
+    cfg: &Config,
+    data_dir: &std::path::Path,
+    contracts_origin: Option<&str>,
+    data_roots: &[String],
+    capability_file: Option<&str>,
+    max_private_workers: Option<usize>,
+    private_timeout_secs: Option<u64>,
+) -> anyhow::Result<open_ontologies::mcp_results::McpRuntimeOptions> {
+    Ok(open_ontologies::mcp_results::McpRuntimeOptions {
+        contracts_origin: open_ontologies::config::resolve_contracts_origin(
+            &cfg.mcp,
+            contracts_origin,
+        )?,
+        data_roots: open_ontologies::config::resolve_data_roots(
+            &cfg.mcp,
+            data_roots,
+            data_dir,
+        ),
+        capability_file: open_ontologies::config::resolve_capability_file(
+            &cfg.mcp,
+            capability_file,
+        ),
+        max_private_workers: open_ontologies::config::resolve_max_private_workers(
+            &cfg.mcp,
+            max_private_workers,
+        )?,
+        private_timeout_secs: open_ontologies::config::resolve_private_timeout_secs(
+            &cfg.mcp,
+            private_timeout_secs,
+        )?,
+    })
+}
+
+async fn sanitize_call_ref_middleware(
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let is_loopback = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .is_some_and(|ci| ci.0.ip().is_loopback());
+    let valid_ref = if is_loopback {
+        let mut vals = req
+            .headers()
+            .get_all(open_ontologies::mcp_results::CALL_REF_HEADER)
+            .iter();
+        match (vals.next(), vals.next()) {
+            (Some(first), None) => first
+                .to_str()
+                .ok()
+                .filter(|s| open_ontologies::mcp_results::is_valid_call_ref(s))
+                .map(str::to_string),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    req.headers_mut()
+        .remove(open_ontologies::mcp_results::CALL_REF_HEADER);
+    if let Some(ref token) = valid_ref {
+        if let Ok(hv) = axum::http::HeaderValue::from_str(token) {
+            req.headers_mut()
+                .insert(open_ontologies::mcp_results::CALL_REF_HEADER, hv);
+        }
+        req.extensions_mut()
+            .insert(open_ontologies::mcp_results::TrustedCallRef(token.clone()));
+    }
+    next.run(req).await
+}
+
 /// Resolves when the process is asked to terminate, naming the signal.
 ///
 /// Listens for ctrl-c on every platform and, on unix, for `SIGTERM` as well —
@@ -2247,6 +2352,11 @@ async fn async_main() -> anyhow::Result<()> {
             idle_ttl_secs,
             auto_refresh,
             storage_mode,
+            contracts_origin,
+            data_roots,
+            capability_file,
+            max_private_workers,
+            private_timeout_secs,
         } => {
             let config_path = expand_tilde(&config_path);
             let cfg = match Config::load(std::path::Path::new(&config_path)) {
@@ -2322,6 +2432,15 @@ async fn async_main() -> anyhow::Result<()> {
                     );
                 }
             }
+            let mcp_options = build_mcp_runtime_options(
+                &cfg,
+                data_path,
+                contracts_origin.as_deref(),
+                &data_roots,
+                capability_file.as_deref(),
+                max_private_workers,
+                private_timeout_secs,
+            )?;
             let server = OpenOntologiesServer::new_with_repo_options(
                 db,
                 graph,
@@ -2330,7 +2449,8 @@ async fn async_main() -> anyhow::Result<()> {
                 cache_config,
                 tool_filter,
                 ontology_dirs,
-            );
+            )
+            .with_mcp_runtime_options(mcp_options);
             let _evictor = open_ontologies::registry::spawn_evictor(server.registry());
             // A request that arrives before `initialize` is answered with a
             // JSON-RPC error rather than ending the process. Issue #260: one
@@ -2359,6 +2479,11 @@ async fn async_main() -> anyhow::Result<()> {
             idle_ttl_secs,
             auto_refresh,
             storage_mode,
+            contracts_origin,
+            data_roots,
+            capability_file,
+            max_private_workers,
+            private_timeout_secs,
         } => {
             use rmcp::transport::streamable_http_server::{
                 StreamableHttpServerConfig, StreamableHttpService,
@@ -2539,6 +2664,16 @@ async fn async_main() -> anyhow::Result<()> {
             let cache_for_service = cache_config.clone();
             let filter_for_service = tool_filter.clone();
             let dirs_for_service = ontology_dirs.clone();
+            let mcp_options = build_mcp_runtime_options(
+                &cfg,
+                &data_path_owned,
+                contracts_origin.as_deref(),
+                &data_roots,
+                capability_file.as_deref(),
+                max_private_workers,
+                private_timeout_secs,
+            )?;
+            let mcp_options_for_service = mcp_options.clone();
             let http_session_required = cfg.http.stateful_mode;
             if !http_session_required {
                 eprintln!("warning: [http] stateful_mode=false: active-ontology, lineage and embedding state are request-local, not preserved between MCP requests");
@@ -2555,6 +2690,7 @@ async fn async_main() -> anyhow::Result<()> {
                         filter_for_service.clone(),
                         dirs_for_service.clone(),
                     )
+                    .with_mcp_runtime_options(mcp_options_for_service.clone())
                     .with_http_session_requirement(http_session_required))
                 },
                 Default::default(),
@@ -2570,6 +2706,9 @@ async fn async_main() -> anyhow::Result<()> {
             let sg_load_turtle = shared_graph.clone();
             let sg_batch = shared_graph.clone();
             let db_for_batch = shared_db.clone();
+            let api_body_limit =
+                open_ontologies::config::resolve_http_max_request_body_bytes(&cfg.http)
+                    .unwrap_or(10 * 1024 * 1024);
             let api = axum::Router::new()
                 .route("/stats", axum::routing::get(move || {
                     let g = sg_stats.clone();
@@ -2647,8 +2786,14 @@ async fn async_main() -> anyhow::Result<()> {
                         let bail = req.uri().query()
                             .map(|q| q.contains("bail=true"))
                             .unwrap_or(false);
-                        let body = axum::body::to_bytes(req.into_body(), usize::MAX).await
-                            .unwrap_or_default();
+                        let Ok(body) = axum::body::to_bytes(req.into_body(), api_body_limit).await else {
+                            return (
+                                axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                                axum::Json(serde_json::json!({
+                                    "error": "request body exceeds maximum allowed size"
+                                })),
+                            );
+                        };
                         let input = String::from_utf8_lossy(&body).to_string();
                         // The handle opened at startup, not a fresh
                         // `StateDb::open` per request: this is the hot path the
@@ -2687,11 +2832,13 @@ async fn async_main() -> anyhow::Result<()> {
                         }).unwrap().filter_map(|r| r.ok()).collect();
                         axum::Json(serde_json::json!({ "events": rows }))
                     }
-                }));
+                }))
+                .layer(axum::extract::DefaultBodyLimit::max(api_body_limit));
 
             let router = axum::Router::new()
                 .nest("/api", api)
-                .nest_service("/mcp", service);
+                .nest_service("/mcp", service)
+                .layer(axum::middleware::from_fn(sanitize_call_ref_middleware));
             let router = if let Some(ref token) = token {
                 let expected = format!("Bearer {}", token);
                 router.layer(axum::middleware::from_fn(
@@ -2765,9 +2912,12 @@ async fn async_main() -> anyhow::Result<()> {
                 );
             }
 
-            axum::serve(listener, router)
-                .with_graceful_shutdown(async move { ct.cancelled_owned().await })
-                .await?;
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move { ct.cancelled_owned().await })
+            .await?;
         }
 
         #[cfg(unix)]

@@ -43,6 +43,7 @@ pub struct OpenOntologiesServer {
     /// tool that is not advertised has to be able to read the reason out of the
     /// server rather than infer it from the deployment.
     tool_surface: Arc<crate::toolfilter::ToolSurface>,
+    mcp_options: Arc<crate::mcp_results::McpRuntimeOptions>,
     #[cfg(feature = "embeddings")]
     vecstore: Arc<std::sync::Mutex<crate::vecstore::VecStore>>,
     #[cfg(feature = "embeddings")]
@@ -253,6 +254,7 @@ impl OpenOntologiesServer {
             registry,
             ontology_dirs: Arc::new(ontology_dirs),
             tool_surface,
+            mcp_options: Arc::new(crate::mcp_results::McpRuntimeOptions::default()),
             #[cfg(feature = "embeddings")]
             vecstore,
             #[cfg(feature = "embeddings")]
@@ -265,6 +267,16 @@ impl OpenOntologiesServer {
     /// not a session shared across stateless factory invocations.
     pub fn with_http_session_requirement(mut self, required: bool) -> Self {
         self.http_session_required = required;
+        self
+    }
+
+    /// Attach generic MCP runtime options (opt-in contracts origin, allowed
+    /// server data roots, capability inventory path, and private worker limits).
+    pub fn with_mcp_runtime_options(
+        mut self,
+        options: crate::mcp_results::McpRuntimeOptions,
+    ) -> Self {
+        self.mcp_options = Arc::new(options);
         self
     }
 
@@ -290,6 +302,11 @@ impl OpenOntologiesServer {
             // and a field that must be read by its absence gets missed.
             "tool_surface": &*self.tool_surface,
             "tool_profiles_available": crate::toolfilter::profiles(),
+            "status_scope": crate::mcp_results::STATUS_SCOPE,
+            "tool_count_scope": crate::mcp_results::TOOL_COUNT_SCOPE,
+            "capabilities": crate::mcp_results::build_capabilities_json(
+                self.mcp_options.capability_file.as_deref(),
+            ),
         })
         .to_string()
     }
@@ -3624,6 +3641,15 @@ impl ServerHandler for OpenOntologiesServer {
                 None,
             ));
         }
+        let started = std::time::Instant::now();
+        let tool_name = request.name.to_string();
+        let known_tool = self
+            .tool_router
+            .list_all()
+            .iter()
+            .any(|t| t.name.as_ref() == tool_name);
+        let call_ref = crate::mcp_results::extract_call_ref(&context.extensions);
+        let args_snapshot = request.arguments.clone();
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         let mut response = self.tool_router.call(tcc).await?;
         // rmcp 3.x also represents input-required continuations. Only complete
@@ -3631,18 +3657,20 @@ impl ServerHandler for OpenOntologiesServer {
         let rmcp::model::CallToolResponse::Complete(result) = &mut response else {
             return Ok(response);
         };
-        if result.content.len() == 1 && result.is_error != Some(true) {
-            let content = serde_json::to_value(&result.content[0]).ok();
-            if let Some(text) = content
-                .as_ref()
-                .and_then(|v| v.get("text"))
-                .and_then(|v| v.as_str())
-                && let Ok(serde_json::Value::Object(value)) = serde_json::from_str(text)
-                && value.get("error").is_some_and(|v| !v.is_null() && v != "")
-            {
-                result.is_error = Some(true);
-            }
-        }
+        let summary = crate::mcp_results::decorate_tool_result(
+            &tool_name,
+            args_snapshot.as_ref(),
+            result,
+            self.mcp_options.capability_file.as_deref(),
+        );
+        crate::mcp_results::log_tool_call(
+            known_tool,
+            &tool_name,
+            started.elapsed().as_millis() as u64,
+            call_ref.as_deref(),
+            args_snapshot.as_ref(),
+            &summary,
+        );
         Ok(response)
     }
 
