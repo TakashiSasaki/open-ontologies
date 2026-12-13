@@ -465,6 +465,20 @@ impl DataIngester {
         Self::parse_file_with_format(path, None)
     }
 
+    /// Parse inline text data in a supported structured format (CSV, JSON, NDJSON, XML, YAML).
+    pub fn parse_inline(content: &str, format: &str) -> Result<Vec<HashMap<String, String>>> {
+        match format.trim().to_ascii_lowercase().as_str() {
+            "csv" => Self::parse_csv(content),
+            "json" => Self::parse_json(content),
+            "ndjson" | "jsonl" => Self::parse_ndjson(content),
+            "yaml" | "yml" => Self::parse_yaml(content),
+            "xml" => Self::parse_xml(content),
+            _ => anyhow::bail!(
+                "private/inline ingest supports csv, json, ndjson, xml or yaml; use normal server paths for binary formats"
+            ),
+        }
+    }
+
     /// Parse the explicitly requested format, or infer it from the extension.
     pub fn parse_file_with_format(
         path: &str,

@@ -106,8 +106,9 @@ async fn onto_diff_reads_rdf_xml_like_turtle() {
     let out: serde_json::Value = serde_json::from_str(
         &server
             .onto_diff(Parameters(OntoDiffInput {
-                old_path: owl,
-                new_path: ttl,
+                old_path: Some(owl),
+                new_path: Some(ttl),
+                ..Default::default()
             }))
             .await,
     )
@@ -135,8 +136,9 @@ async fn onto_diff_resolves_both_sides_against_one_base() {
     let out: serde_json::Value = serde_json::from_str(
         &server
             .onto_diff(Parameters(OntoDiffInput {
-                old_path: v1,
-                new_path: v2,
+                old_path: Some(v1),
+                new_path: Some(v2),
+                ..Default::default()
             }))
             .await,
     )

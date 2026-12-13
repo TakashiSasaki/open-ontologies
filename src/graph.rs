@@ -563,6 +563,61 @@ impl GraphStore {
     /// writer that must give back exactly the document's graph, abbreviated
     /// with the document's own names, reads the document here. The OWL
     /// functional-syntax writer (issue #322) is that writer.
+    /// Parse an inline document in an explicit format without reading from disk.
+    /// Relative IRIs are resolved against a sentinel `file:` base so callers can
+    /// detect and reject both explicit `file:` IRIs and unanchored relative IRIs
+    /// uniformly across Turtle, RDF/XML, JSON-LD, N-Triples, N-Quads and TriG.
+    pub(crate) fn parse_inline_document_with_prefixes(
+        format_hint: &str,
+        content: &str,
+    ) -> anyhow::Result<ParsedDocument> {
+        const SENTINEL_FILE_BASE: &str = "file:///__oo_inline_probe__/";
+        let hint_path = match format_hint.to_ascii_lowercase().as_str() {
+            "turtle" | "ttl" => "inline.ttl",
+            "ntriples" | "nt" => "inline.nt",
+            "rdfxml" | "rdf" | "xml" => "inline.rdf",
+            "nquads" | "nq" => "inline.nq",
+            "trig" => "inline.trig",
+            "jsonld" | "json-ld" => "inline.jsonld",
+            "ofn" => "inline.ofn",
+            other => anyhow::bail!(
+                "unsupported inline source format `{other}`: expected turtle, ntriples, rdfxml, nquads, trig, jsonld or ofn"
+            ),
+        };
+        Self::parse_document_with_base_and_prefixes(
+            hint_path,
+            content,
+            Some(SENTINEL_FILE_BASE.to_string()),
+        )
+    }
+
+    /// Return true if any IRI in subject, predicate, object, datatype, or graph
+    /// position uses the `file:` scheme (case-insensitive).
+    pub(crate) fn quads_have_file_iri(quads: &[Quad]) -> bool {
+        let is_file = |iri: &str| {
+            iri.len() >= 5 && iri[..5].eq_ignore_ascii_case("file:")
+        };
+        quads.iter().any(|q| {
+            let subj = matches!(&q.subject, NamedOrBlankNode::NamedNode(n) if is_file(n.as_str()));
+            let pred = is_file(q.predicate.as_str());
+            let obj = match &q.object {
+                Term::NamedNode(n) => is_file(n.as_str()),
+                Term::Literal(l) => is_file(l.datatype().as_str()),
+                Term::BlankNode(_) => false,
+            };
+            let graph = matches!(&q.graph_name, GraphName::NamedNode(n) if is_file(n.as_str()));
+            subj || pred || obj || graph
+        })
+    }
+
+    /// Insert parsed quads directly into an isolated private store.
+    pub(crate) fn insert_quads_raw(&self, quads: &[Quad]) -> anyhow::Result<()> {
+        for q in quads {
+            self.store.insert(q)?;
+        }
+        Ok(())
+    }
+
     pub fn read_file_with_prefixes(path: &str) -> anyhow::Result<ParsedDocument> {
         let content = std::fs::read_to_string(path)?;
         Self::parse_document_with_prefixes(path, &content)

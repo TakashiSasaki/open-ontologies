@@ -523,14 +523,26 @@ async fn onto_defects_takes_the_same_limit() {
     graph.load_turtle(&many_under_a_disjoint_pair(80), None).unwrap();
     let server = OpenOntologiesServer::new_with_graph(db, graph);
 
-    let all: serde_json::Value =
-        serde_json::from_str(&server.onto_defects(Parameters(OntoDefectsInput { limit: Some(0) })))
-            .unwrap();
+    let all: serde_json::Value = serde_json::from_str(
+        &server
+            .onto_defects(Parameters(OntoDefectsInput {
+                limit: Some(0),
+                ..Default::default()
+            }))
+            .await,
+    )
+    .unwrap();
     assert_eq!(all["reported_count"].as_u64(), Some(80), "{all:#}");
 
-    let default: serde_json::Value =
-        serde_json::from_str(&server.onto_defects(Parameters(OntoDefectsInput { limit: None })))
-            .unwrap();
+    let default: serde_json::Value = serde_json::from_str(
+        &server
+            .onto_defects(Parameters(OntoDefectsInput {
+                limit: None,
+                ..Default::default()
+            }))
+            .await,
+    )
+    .unwrap();
     assert_eq!(default["reported_count"].as_u64(), Some(50), "{default:#}");
     assert_eq!(default["affected_classes"].as_u64(), Some(80), "{default:#}");
 }

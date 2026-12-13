@@ -22,17 +22,40 @@ pub struct OntoDefectsInput {
     /// whatever the limit, so the limit hides the listing and never the scale.
     #[serde(default)]
     pub limit: Option<usize>,
+    /// Optional inline Turtle document to analyze in an isolated request-local
+    /// store without mutating or reading the shared store (max 1 MiB).
+    #[serde(default)]
+    pub ontology_turtle: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+pub struct OntoClassifyElInput {
+    /// Optional inline Turtle document to classify in an isolated request-local
+    /// store without mutating or reading the shared store (max 1 MiB).
+    #[serde(default)]
+    pub ontology_turtle: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct OntoConvertInput {
     /// Path to the source file: any format onto_load reads, OWL functional
-    /// syntax included
-    pub path: String,
+    /// syntax included (mutually exclusive with `inline_content`)
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Inline RDF/OWL document content to convert in a request-local store
+    /// without touching the shared graph (max 1 MiB, requires `from`, mutually
+    /// exclusive with `path` and `output`).
+    #[serde(default)]
+    pub inline_content: Option<String>,
+    /// Source format hint for `inline_content`: turtle, ntriples, rdfxml,
+    /// nquads, trig, jsonld, or ofn.
+    #[serde(default)]
+    pub from: Option<String>,
     /// Target format: turtle, ntriples, rdfxml, nquads, trig, jsonld, or ofn
     /// (OWL 2 functional syntax, returned as JSON with what it could not export)
     pub to: String,
-    /// Optional output file path (if omitted, returns content)
+    /// Optional output file path (if omitted, returns content; rejected with `inline_content`)
+    #[serde(default)]
     pub output: Option<String>,
 }
 
@@ -139,12 +162,20 @@ pub struct OntoSaveInput {
     pub format: Option<String>,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema, Default)]
 pub struct OntoDiffInput {
-    /// Path to the old/original ontology file
-    pub old_path: String,
-    /// Path to the new/modified ontology file
-    pub new_path: String,
+    /// Path to the old/original ontology file (mutually exclusive with `old_content`)
+    #[serde(default)]
+    pub old_path: Option<String>,
+    /// Path to the new/modified ontology file (mutually exclusive with `new_content`)
+    #[serde(default)]
+    pub new_path: Option<String>,
+    /// Inline Turtle for the old/original ontology (max 1 MiB; mutually exclusive with `old_path`)
+    #[serde(default)]
+    pub old_content: Option<String>,
+    /// Inline Turtle for the new/modified ontology (max 1 MiB; mutually exclusive with `new_path`)
+    #[serde(default)]
+    pub new_content: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -205,9 +236,13 @@ pub struct OntoRollbackInput {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct OntoIngestInput {
-    /// Path to the data file (CSV, JSON, NDJSON, XML, YAML, XLSX, Parquet)
-    pub path: String,
-    /// Data format (auto-detected from extension if omitted): csv, json, ndjson, xml, yaml, xlsx, parquet
+    /// Path to the data file (CSV, JSON, NDJSON, XML, YAML, XLSX, Parquet); mutually exclusive with `inline_data`
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Inline structured data content (CSV, JSON, NDJSON, XML, YAML; max 1 MiB); mutually exclusive with `path`, requires `format`
+    #[serde(default)]
+    pub inline_data: Option<String>,
+    /// Data format (auto-detected from extension if omitted for `path`; required for `inline_data`): csv, json, ndjson, xml, yaml, xlsx, parquet
     pub format: Option<String>,
     /// Mapping config as JSON string or path to mapping JSON file
     pub mapping: Option<String>,
@@ -220,6 +255,9 @@ pub struct OntoIngestInput {
     /// carrying its path and ingestion timestamp. Interoperates with
     /// platforms that expect PROV-O (Semantica, TrustGraph). Default false.
     pub provenance: Option<bool>,
+    /// If true, convert and validate generated triples without mutating the shared store.
+    #[serde(default)]
+    pub dry_run: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -282,6 +320,10 @@ pub struct OntoShaclInput {
     /// never `sh:conforms true`. Refused with `verified: true`, whose report
     /// is a different structure.
     pub report_format: Option<String>,
+    /// Optional inline Turtle document to validate in an isolated request-local
+    /// store without mutating or reading the shared store (max 1 MiB).
+    #[serde(default)]
+    pub ontology_turtle: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -380,6 +422,10 @@ pub struct OntoReasonInput {
     /// Refused together with `valid_at` or `as_of`. On a store that uses no
     /// temporal vocabulary this changes nothing.
     pub all_versions: Option<bool>,
+    /// Optional inline Turtle document to reason over in an isolated request-local
+    /// store without mutating or reading the shared store (max 1 MiB).
+    #[serde(default)]
+    pub ontology_turtle: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -416,6 +462,10 @@ pub struct OntoJustifyInput {
     /// under `OOCert.certificate_sound`. Minimality is not covered by any
     /// theorem and is verified by re-running the engine instead.
     pub certificate_dir: Option<String>,
+    /// Optional inline Turtle document to justify over in an isolated request-local
+    /// store without mutating or reading the shared store (max 1 MiB).
+    #[serde(default)]
+    pub ontology_turtle: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema, Default)]
@@ -585,6 +635,10 @@ pub struct OntoFolProveInput {
 pub struct OntoDlExplainInput {
     /// IRI of the class to explain unsatisfiability for
     pub class_iri: String,
+    /// Optional inline Turtle document to evaluate in an isolated request-local
+    /// store without mutating or reading the shared store (max 1 MiB).
+    #[serde(default)]
+    pub ontology_turtle: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -593,6 +647,10 @@ pub struct OntoDlCheckInput {
     pub sub_class: String,
     /// IRI of the super-class (the more general class)
     pub super_class: String,
+    /// Optional inline Turtle document to evaluate in an isolated request-local
+    /// store without mutating or reading the shared store (max 1 MiB).
+    #[serde(default)]
+    pub ontology_turtle: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1629,6 +1687,10 @@ pub struct OntoCommunitiesInput {
     pub min_size: Option<usize>,
     /// How many members, relations and bridges to describe per community (default 8)
     pub top_members: Option<usize>,
+    /// Optional inline Turtle document to analyze in an isolated request-local
+    /// store without mutating or reading the shared store (max 1 MiB).
+    #[serde(default)]
+    pub ontology_turtle: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]

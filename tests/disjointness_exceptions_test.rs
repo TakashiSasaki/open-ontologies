@@ -701,15 +701,29 @@ async fn onto_compile_exceptions_compiles_the_loaded_store_in_place() {
     let graph = store(&issue_example());
     let server = OpenOntologiesServer::new_with_graph(db, graph.clone());
 
-    let before: Value =
-        serde_json::from_str(&server.onto_defects(Parameters(OntoDefectsInput { limit: Some(0) }))).unwrap();
+    let before: Value = serde_json::from_str(
+        &server
+            .onto_defects(Parameters(OntoDefectsInput {
+                limit: Some(0),
+                ..Default::default()
+            }))
+            .await,
+    )
+    .unwrap();
     assert_eq!(before["declared_exceptions"], 2, "{before:#}");
 
     let report: Value = serde_json::from_str(&server.onto_compile_exceptions()).unwrap();
     assert_eq!(report["axioms"][0]["status"], "compiled", "{report:#}");
 
-    let after: Value =
-        serde_json::from_str(&server.onto_defects(Parameters(OntoDefectsInput { limit: Some(0) }))).unwrap();
+    let after: Value = serde_json::from_str(
+        &server
+            .onto_defects(Parameters(OntoDefectsInput {
+                limit: Some(0),
+                ..Default::default()
+            }))
+            .await,
+    )
+    .unwrap();
     assert!(rows_about(&after, "Houseboat").is_empty(), "{after:#}");
     assert_eq!(class_verdict(&graph, "Houseboat"), Verdict::Satisfiable);
 }

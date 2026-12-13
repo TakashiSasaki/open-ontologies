@@ -44,6 +44,7 @@ pub struct OpenOntologiesServer {
     /// server rather than infer it from the deployment.
     tool_surface: Arc<crate::toolfilter::ToolSurface>,
     mcp_options: Arc<crate::mcp_results::McpRuntimeOptions>,
+    private_slots: Arc<tokio::sync::Semaphore>,
     #[cfg(feature = "embeddings")]
     vecstore: Arc<std::sync::Mutex<crate::vecstore::VecStore>>,
     #[cfg(feature = "embeddings")]
@@ -255,6 +256,7 @@ impl OpenOntologiesServer {
             ontology_dirs: Arc::new(ontology_dirs),
             tool_surface,
             mcp_options: Arc::new(crate::mcp_results::McpRuntimeOptions::default()),
+            private_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             #[cfg(feature = "embeddings")]
             vecstore,
             #[cfg(feature = "embeddings")]
@@ -276,7 +278,9 @@ impl OpenOntologiesServer {
         mut self,
         options: crate::mcp_results::McpRuntimeOptions,
     ) -> Self {
+        let slots = options.max_private_workers.max(1);
         self.mcp_options = Arc::new(options);
+        self.private_slots = Arc::new(tokio::sync::Semaphore::new(slots));
         self
     }
 
@@ -335,6 +339,112 @@ impl OpenOntologiesServer {
     fn monitor(&self) -> crate::monitor::Monitor {
         crate::monitor::Monitor::new(self.db.clone(), self.graph.clone())
     }
+
+    fn err_coded(code: &str, msg: impl std::fmt::Display) -> String {
+        serde_json::json!({
+            "error": msg.to_string(),
+            "error_code": code,
+        })
+        .to_string()
+    }
+
+    fn err_staged(code: &str, stage: &str, msg: impl std::fmt::Display) -> String {
+        serde_json::json!({
+            "error": msg.to_string(),
+            "error_code": code,
+            "_diagnostic_stage": stage,
+        })
+        .to_string()
+    }
+
+    async fn acquire_private_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+        let timeout = std::time::Duration::from_secs(self.mcp_options.private_timeout_secs.max(1));
+        tokio::time::timeout(timeout, self.private_slots.clone().acquire_owned())
+            .await
+            .map_err(|_| {
+                Self::err_staged(
+                    "deadline_exceeded",
+                    "worker.capacity",
+                    "private worker capacity/deadline exceeded; shared store was not touched",
+                )
+            })?
+            .map_err(|_| {
+                Self::err_staged(
+                    "deadline_exceeded",
+                    "worker.capacity",
+                    "private worker capacity closed; shared store was not touched",
+                )
+            })
+    }
+
+    async fn build_private_graph(
+        &self,
+        turtle: &str,
+    ) -> Result<(tokio::sync::OwnedSemaphorePermit, Arc<GraphStore>), String> {
+        if turtle.len() > crate::mcp_results::MAX_INLINE_BYTES {
+            return Err(Self::err_coded(
+                "input_too_large",
+                "ontology_turtle exceeds 1 MiB",
+            ));
+        }
+        let permit = self.acquire_private_slot().await?;
+        let graph = Arc::new(GraphStore::new());
+        if let Err(e) = graph.load_turtle(turtle, None) {
+            return Err(Self::err_json(e));
+        }
+        Ok((permit, graph))
+    }
+
+    fn read_allowed_data_file(&self, path: &str) -> Result<String, String> {
+        use std::io::Read as _;
+        let expanded = expand_tilde(path);
+        let canonical = std::fs::canonicalize(&expanded)
+            .map_err(|e| Self::err_json(format!("Cannot read file {path}: {e}")))?;
+        if !self.mcp_options.data_roots.is_empty() {
+            let allowed = self.mcp_options.data_roots.iter().any(|root| {
+                std::fs::canonicalize(root)
+                    .map(|r| canonical.starts_with(&r))
+                    .unwrap_or(false)
+            });
+            if !allowed {
+                return Err(Self::err_coded(
+                    "invalid_arguments",
+                    "requested file path is outside configured server data_roots",
+                ));
+            }
+        }
+        let file = std::fs::File::open(&canonical)
+            .map_err(|e| Self::err_json(format!("Cannot read file {path}: {e}")))?;
+        let mut buf = Vec::new();
+        file.take((crate::mcp_results::MAX_INLINE_BYTES as u64) + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| Self::err_json(format!("Cannot read file {path}: {e}")))?;
+        if buf.len() > crate::mcp_results::MAX_INLINE_BYTES {
+            return Err(Self::err_coded(
+                "input_too_large",
+                "server file exceeds 1 MiB request-scoped read limit",
+            ));
+        }
+        String::from_utf8(buf)
+            .map_err(|e| Self::err_json(format!("File {path} is not valid UTF-8: {e}")))
+    }
+
+    fn stamp_request_scope(raw: String) -> String {
+        if let Ok(serde_json::Value::Object(mut obj)) = serde_json::from_str(&raw) {
+            let has_error = obj
+                .get("error")
+                .is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
+            if !has_error {
+                obj.insert("execution_scope".into(), serde_json::json!("request"));
+                obj.insert(
+                    "persistent_store_modified".into(),
+                    serde_json::json!(false),
+                );
+                return serde_json::Value::Object(obj).to_string();
+            }
+        }
+        raw
+    }
 }
 
 // ─── Tool definitions ───────────────────────────────────────────────────────
@@ -365,10 +475,129 @@ impl OpenOntologiesServer {
         }
     }
 
-    #[tool(name = "onto_convert", description = "Convert an ontology file to turtle, ntriples, rdfxml, nquads, trig, jsonld or ofn (OWL 2 functional syntax). Reads every format onto_load reads, OFN included, so this also turns an OFN document into RDF and back. `to: \"ofn\"` writes the inverse of the reader's W3C mapping, one axiom per line, in a byte-identical order on every run, and returns JSON: `content` (or `path` when `output` is given) plus `constructs_not_exported`, which names and counts every triple that maps back to no OWL 2 axiom (an unrecognised blank-node structure, a malformed rdf:List, a reserved-vocabulary triple outside any axiom) instead of dropping it, and `constructs_not_round_trippable` for what was written but will not read back as the same graph.")]
+    #[tool(name = "onto_convert", description = "Convert an ontology file or inline RDF/OWL content to turtle, ntriples, rdfxml, nquads, trig, jsonld or ofn (OWL 2 functional syntax). Reads every format onto_load reads, OFN included, so this also turns an OFN document into RDF and back. Provide either `path` or (`inline_content` + `from`); inline mode runs in a request-local store, rejects `output` and `file:` IRIs, and returns JSON with `content`, `format`, `source_format_hint`, `execution_scope` and `persistent_store_modified`. `to: \"ofn\"` writes the inverse of the reader's W3C mapping, one axiom per line, in a byte-identical order on every run, and returns JSON: `content` (or `path` when `output` is given) plus `constructs_not_exported`, which names and counts every triple that maps back to no OWL 2 axiom (an unrecognised blank-node structure, a malformed rdf:List, a reserved-vocabulary triple outside any axiom) instead of dropping it, and `constructs_not_round_trippable` for what was written but will not read back as the same graph.")]
     async fn onto_convert(&self, Parameters(input): Parameters<OntoConvertInput>) -> String {
+        if input.inline_content.is_some() || input.from.is_some() {
+            let Some(inline_content) = input.inline_content.as_deref() else {
+                return Self::err_staged(
+                    "invalid_arguments",
+                    "conversion.arguments",
+                    "provide exactly one of path and inline_content; from is only for inline content",
+                );
+            };
+            if input.path.is_some() {
+                return Self::err_staged(
+                    "invalid_arguments",
+                    "conversion.arguments",
+                    "provide exactly one of path and inline_content; from is only for inline content",
+                );
+            }
+            if input.output.is_some() {
+                return Self::err_staged(
+                    "invalid_arguments",
+                    "conversion.arguments",
+                    "inline conversion returns content directly and does not accept output paths",
+                );
+            }
+            if inline_content.len() > crate::mcp_results::MAX_INLINE_BYTES {
+                return Self::err_staged(
+                    "input_too_large",
+                    "conversion.arguments",
+                    "inline_content exceeds 1 MiB",
+                );
+            }
+            let Some(from_raw) = input.from.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                return Self::err_staged(
+                    "invalid_arguments",
+                    "conversion.arguments",
+                    "from is required for inline conversion: turtle, ntriples, rdfxml, nquads, trig, jsonld or ofn",
+                );
+            };
+            let from_norm = from_raw.to_ascii_lowercase();
+            if !matches!(
+                from_norm.as_str(),
+                "turtle" | "ttl" | "ntriples" | "nt" | "rdfxml" | "rdf" | "xml" | "nquads" | "nq" | "trig" | "jsonld" | "json-ld" | "ofn"
+            ) {
+                return Self::err_staged(
+                    "invalid_arguments",
+                    "conversion.arguments",
+                    "from is required for inline conversion: turtle, ntriples, rdfxml, nquads, trig, jsonld or ofn",
+                );
+            }
+            if input.to.trim().is_empty() {
+                return Self::err_staged("invalid_arguments", "conversion.arguments", "to is required");
+            }
+            let _permit = match self.acquire_private_slot().await {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
+            let (quads, prefixes) = match GraphStore::parse_inline_document_with_prefixes(
+                &from_norm,
+                inline_content,
+            ) {
+                Ok(parsed) => parsed,
+                Err(e) => return Self::err_staged("native_tool_error", "conversion.parse_input", e),
+            };
+            if GraphStore::quads_have_file_iri(&quads) {
+                return Self::err_staged(
+                    "inline_file_iri",
+                    "conversion.check_iris",
+                    "inline conversion does not accept file IRIs; use absolute non-file IRIs or an explicit @base, xml:base or JSON-LD @base; use path mode for intentional file IRIs",
+                );
+            }
+            if crate::ofn_writer::is_ofn_format(&input.to) {
+                if quads
+                    .iter()
+                    .any(|q| q.graph_name != oxigraph::model::GraphName::DefaultGraph)
+                {
+                    return Self::err_staged(
+                        "native_tool_error",
+                        "conversion.render_output",
+                        "OFN conversion cannot preserve named graphs; convert a single RDF graph instead",
+                    );
+                }
+                let triples: Vec<oxigraph::model::Triple> =
+                    quads.into_iter().map(oxigraph::model::Triple::from).collect();
+                return match crate::ofn_writer::write_ofn(&triples, &prefixes) {
+                    Ok(out) => {
+                        let mut report = out.report_json();
+                        report["content"] = serde_json::json!(out.text);
+                        report["source_format_hint"] = serde_json::json!(from_norm);
+                        report["execution_scope"] = serde_json::json!("request");
+                        report["persistent_store_modified"] = serde_json::json!(false);
+                        report.to_string()
+                    }
+                    Err(e) => {
+                        Self::err_staged("native_tool_error", "conversion.render_output", e)
+                    }
+                };
+            }
+            let store = GraphStore::new();
+            if let Err(e) = store.insert_quads_raw(&quads) {
+                return Self::err_staged("native_tool_error", "conversion.parse_input", e);
+            }
+            return match store.serialize(&input.to) {
+                Ok(content) => serde_json::json!({
+                    "content": content,
+                    "format": input.to,
+                    "source_format_hint": from_norm,
+                    "execution_scope": "request",
+                    "persistent_store_modified": false,
+                })
+                .to_string(),
+                Err(e) => Self::err_staged("native_tool_error", "conversion.render_output", e),
+            };
+        }
+
+        let Some(path) = input.path else {
+            return Self::err_staged(
+                "invalid_arguments",
+                "conversion.arguments",
+                "provide exactly one of path and inline_content; from is only for inline content",
+            );
+        };
         if crate::ofn_writer::is_ofn_format(&input.to) {
-            return match crate::ofn_writer::convert_file(&input.path) {
+            return match crate::ofn_writer::convert_file(&path) {
                 Ok(out) => {
                     let mut report = out.report_json();
                     if let Some(output) = input.output {
@@ -386,7 +615,7 @@ impl OpenOntologiesServer {
             };
         }
         let store = GraphStore::new();
-        match store.load_file(&input.path) {
+        match store.load_file(&path) {
             Ok(_) => {
                 match store.serialize(&input.to) {
                     Ok(content) => {
@@ -408,6 +637,12 @@ impl OpenOntologiesServer {
 
     #[tool(name = "onto_load", description = "Load an ontology file or inline Turtle content into the in-memory ontology store. A file may be Turtle, N-Triples, RDF/XML, N-Quads, TriG, JSON-LD or OWL 2 functional syntax (OFN, `.ofn`, or any extension whose content opens with `Prefix(` or `Ontology(`, which covers OFN published as `.owl`); OFN is translated to the RDF graph the W3C OWL 2 mapping assigns it, and a construct the reader does not translate fails the load by name rather than being dropped. When given a file path, the parsed graph is also written to a fast N-Triples compile cache (in `[cache] dir`) so subsequent loads from the same source skip parsing. Optional `name`, `auto_refresh`, and `force_recompile` flags control caching/refresh behavior.")]
     async fn onto_load(&self, Parameters(input): Parameters<OntoLoadInput>) -> String {
+        if input.path.is_some() && input.turtle.is_some() {
+            return Self::err_coded(
+                "invalid_arguments",
+                "Supply exactly one of path (replaces the active dataset) or turtle (adds to the current store).",
+            );
+        }
         if let Some(turtle) = input.turtle {
             // Inline turtle bypasses the registry/cache (no source file).
             match self.graph.load_turtle(&turtle, None) {
@@ -433,7 +668,7 @@ impl OpenOntologiesServer {
                 Err(e) => Self::err_json(e),
             }
         } else {
-            r#"{"error":"Either 'path' or 'turtle' must be provided"}"#.to_string()
+            Self::err_coded("invalid_arguments", "Either 'path' or 'turtle' must be provided")
         }
     }
 
@@ -579,11 +814,20 @@ impl OpenOntologiesServer {
     }
 
     #[tool(name = "onto_defects", description = "Check the ONTOLOGY itself, before any data is judged against it. Reports eight kinds of self-contradicting or self-defeating declaration: transitive_and_functional, symmetric_and_asymmetric, subclass_cycle, sub_property_cycle, disjoint_with_ancestor, inherited_disjoint, self_inverse, inverse_not_mutual. The two disjointness kinds read disjointness stated by owl:disjointWith, owl:AllDisjointClasses and owl:disjointUnionOf. This is a different question from onto_dl_check: a transitive functional property is satisfiable and is still a trap, because the pair manufactures contradictions as soon as instances arrive. Run it after onto_load and before trusting any fact-level result, and on every marketplace pack before adopting it. `defect_count` counts FINDINGS, one per row, and a class under two disjoint pairs is two findings; `affected_classes` and `affected_properties` count the distinct subjects, which is the number to compare with a reasoner's unsatisfiable classes, and `kind_counts` gives both per kind. Each kind is listed at most `limit` times (default 50, 0 lists all); the full total of a kind cut short is reported under `truncated`.")]
-    pub fn onto_defects(&self, Parameters(input): Parameters<OntoDefectsInput>) -> String {
+    pub async fn onto_defects(&self, Parameters(input): Parameters<OntoDefectsInput>) -> String {
+        let limit = input.limit.unwrap_or(crate::defects::Defects::MAX_PER_KIND);
+        if let Some(turtle) = input.ontology_turtle.as_deref() {
+            let (_permit, graph) = match self.build_private_graph(turtle).await {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let out = crate::defects::Defects::check_with_limit(&graph, limit)
+                .unwrap_or_else(Self::err_json);
+            return Self::stamp_request_scope(out);
+        }
         if let Err(e) = self.registry.ensure_loaded() {
             return Self::err_json(format!("ensure_loaded: {e}"));
         }
-        let limit = input.limit.unwrap_or(crate::defects::Defects::MAX_PER_KIND);
         crate::defects::Defects::check_with_limit(&self.graph, limit).unwrap_or_else(Self::err_json)
     }
 
@@ -614,20 +858,62 @@ impl OpenOntologiesServer {
         self.graph.get_stats().unwrap_or_else(Self::err_json)
     }
 
-    #[tool(name = "onto_diff", description = "Compare two ontology files and show added/removed triples")]
+    #[tool(name = "onto_diff", description = "Compare two ontology files or inline Turtle snapshots and show added/removed triples")]
     pub async fn onto_diff(&self, Parameters(input): Parameters<OntoDiffInput>) -> String {
         use crate::ontology::OntologyService;
-        // Same reading as `onto_load` and CLI `lint`: sniff the format, convert
-        // RDF/XML and friends, and give Turtle the file's base IRI.
-        let old = match GraphStore::read_as_turtle(&input.old_path) {
-            Ok(c) => c,
-            Err(e) => return Self::err_json(format!("Cannot read {}: {}", input.old_path, e)),
+        if input.old_path.is_some() == input.old_content.is_some() {
+            return Self::err_coded(
+                "invalid_arguments",
+                "provide exactly one of old_content and old_path",
+            );
+        }
+        if input.new_path.is_some() == input.new_content.is_some() {
+            return Self::err_coded(
+                "invalid_arguments",
+                "provide exactly one of new_content and new_path",
+            );
+        }
+        if let (Some(old_path), Some(new_path)) =
+            (input.old_path.as_deref(), input.new_path.as_deref())
+        {
+            let old = match GraphStore::read_as_turtle(old_path) {
+                Ok(c) => c,
+                Err(e) => return Self::err_json(format!("Cannot read {old_path}: {e}")),
+            };
+            let new = match GraphStore::read_as_turtle_against(new_path, old_path) {
+                Ok(c) => c,
+                Err(e) => return Self::err_json(format!("Cannot read {new_path}: {e}")),
+            };
+            return OntologyService::diff(&old, &new).unwrap_or_else(Self::err_json);
+        }
+
+        let _permit = match self.acquire_private_slot().await {
+            Ok(p) => p,
+            Err(e) => return e,
         };
-        // Against the old file's base, so a relative `<#Dog>` is one IRI on
-        // both sides and only real changes show up.
-        let new = match GraphStore::read_as_turtle_against(&input.new_path, &input.old_path) {
-            Ok(c) => c,
-            Err(e) => return Self::err_json(format!("Cannot read {}: {}", input.new_path, e)),
+        let old = if let Some(content) = input.old_content.as_deref() {
+            if content.len() > crate::mcp_results::MAX_INLINE_BYTES {
+                return Self::err_coded("input_too_large", "old_content exceeds 1 MiB");
+            }
+            content.to_string()
+        } else {
+            let old_path = input.old_path.as_deref().unwrap_or_default();
+            match GraphStore::read_as_turtle(old_path) {
+                Ok(c) => c,
+                Err(e) => return Self::err_json(format!("Cannot read {old_path}: {e}")),
+            }
+        };
+        let new = if let Some(content) = input.new_content.as_deref() {
+            if content.len() > crate::mcp_results::MAX_INLINE_BYTES {
+                return Self::err_coded("input_too_large", "new_content exceeds 1 MiB");
+            }
+            content.to_string()
+        } else {
+            let new_path = input.new_path.as_deref().unwrap_or_default();
+            match GraphStore::read_as_turtle(new_path) {
+                Ok(c) => c,
+                Err(e) => return Self::err_json(format!("Cannot read {new_path}: {e}")),
+            }
         };
         OntologyService::diff(&old, &new).unwrap_or_else(Self::err_json)
     }
@@ -1092,21 +1378,70 @@ impl OpenOntologiesServer {
 
     // ── Data ingestion & reasoning ─────────────────────────────────────────
 
-    #[tool(name = "onto_ingest", description = "Parse a structured data file (CSV, JSON, NDJSON, XML, YAML, XLSX, Parquet) into RDF triples and load into the ontology store. Optionally uses a mapping config to control field-to-predicate mapping.")]
+    #[tool(name = "onto_ingest", description = "Parse a structured data file or inline data (CSV, JSON, NDJSON, XML, YAML, XLSX, Parquet) into RDF triples and load into the ontology store. Supports `inline_data` with `format` and `dry_run` preview without mutating the shared store.")]
     async fn onto_ingest(&self, Parameters(input): Parameters<OntoIngestInput>) -> String {
         use crate::ingest::DataIngester;
         use crate::mapping::MappingConfig;
 
-        let base_iri = input.base_iri.as_deref().unwrap_or("http://example.org/data/");
+        if input.path.is_some() == input.inline_data.is_some() {
+            return Self::err_coded(
+                "invalid_arguments",
+                "provide exactly one of path and inline_data",
+            );
+        }
 
-        // Parse data file
-        let rows = match DataIngester::parse_file_with_format(&input.path, input.format.as_deref()) {
-            Ok(r) => r,
-            Err(e) => return Self::err_json(format!("Failed to parse {}: {}", input.path, e)),
+        let base_iri = input.base_iri.as_deref().unwrap_or("http://example.org/data/");
+        let dry_run = input.dry_run.unwrap_or(false);
+        let is_inline = input.inline_data.is_some();
+
+        let (rows, source_id, source_label) = if let Some(ref inline_data) = input.inline_data {
+            if inline_data.len() > crate::mcp_results::MAX_INLINE_BYTES {
+                return Self::err_coded("input_too_large", "inline_data exceeds 1 MiB");
+            }
+            let Some(fmt) = input
+                .format
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return Self::err_coded("invalid_arguments", "format is required with inline_data");
+            };
+            let rows = match DataIngester::parse_inline(inline_data, fmt) {
+                Ok(r) => r,
+                Err(e) => return Self::err_json(format!("Failed to parse inline data: {e}")),
+            };
+            let logical = format!(
+                "inline-{}",
+                crate::mcp_results::sha256_hex(inline_data.as_bytes())
+            );
+            (rows, logical.clone(), logical)
+        } else {
+            let path = input.path.as_deref().unwrap_or_default();
+            let rows = match DataIngester::parse_file_with_format(path, input.format.as_deref()) {
+                Ok(r) => r,
+                Err(e) => return Self::err_json(format!("Failed to parse {path}: {e}")),
+            };
+            let id = std::path::Path::new(path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("data")
+                .replace(
+                    |c: char| !c.is_alphanumeric() && c != '.' && c != '-' && c != '_',
+                    "_",
+                );
+            (rows, id, path.to_string())
         };
 
         if rows.is_empty() {
-            return r#"{"ok":true,"triples_loaded":0,"warnings":["No data rows found"]}"#.to_string();
+            return serde_json::json!({
+                "ok": true,
+                "triples_generated": 0,
+                "triples_loaded": 0,
+                "provenance_triples": 0,
+                "dry_run": dry_run,
+                "warnings": ["No data rows found"],
+            })
+            .to_string();
         }
 
         // Get or generate mapping
@@ -1117,12 +1452,20 @@ impl OpenOntologiesServer {
                     Err(e) => return Self::err_json(format!("Invalid mapping JSON: {}", e)),
                 }
             } else {
-                match std::fs::read_to_string(mapping_str) {
-                    Ok(content) => match serde_json::from_str::<MappingConfig>(&content) {
-                        Ok(m) => m,
-                        Err(e) => return Self::err_json(format!("Invalid mapping file: {}", e)),
-                    },
-                    Err(e) => return Self::err_json(format!("Cannot read mapping file: {}", e)),
+                let content = if is_inline || dry_run {
+                    match self.read_allowed_data_file(mapping_str) {
+                        Ok(c) => c,
+                        Err(e) => return e,
+                    }
+                } else {
+                    match std::fs::read_to_string(mapping_str) {
+                        Ok(c) => c,
+                        Err(e) => return Self::err_json(format!("Cannot read mapping file: {}", e)),
+                    }
+                };
+                match serde_json::from_str::<MappingConfig>(&content) {
+                    Ok(m) => m,
+                    Err(e) => return Self::err_json(format!("Invalid mapping file: {}", e)),
                 }
             }
         } else {
@@ -1130,31 +1473,29 @@ impl OpenOntologiesServer {
             MappingConfig::from_headers(&headers, base_iri, &format!("{}Thing", base_iri))
         };
 
-        // Convert to N-Triples and load
+        // Convert to N-Triples
         let mut ntriples = mapping.rows_to_ntriples(&rows);
 
-        // PROV-O: where did each of these subjects come from. Every fact
-        // carrying its source is what makes a graph auditable later, and it
-        // is the interop shape other platforms expect.
+        // PROV-O: where did each of these subjects come from.
         let mut prov_triples = 0usize;
-        if input.provenance.unwrap_or(false) {
-            if !ntriples.is_empty() && !ntriples.ends_with('\n') {
+        if input.provenance.unwrap_or(false) && !ntriples.trim().is_empty() {
+            if !ntriples.ends_with('\n') {
                 ntriples.push('\n');
             }
             const PROV_DERIVED: &str = "<http://www.w3.org/ns/prov#wasDerivedFrom>";
-            let source_iri = format!("{}source/{}", base_iri,
-                std::path::Path::new(&input.path)
-                    .file_name().and_then(|n| n.to_str()).unwrap_or("data")
-                    .replace(|c: char| !c.is_alphanumeric() && c != '.' && c != '-' && c != '_', "_"));
+            let source_iri = format!("{base_iri}source/{source_id}");
             let mut extra = String::new();
             extra.push_str(&format!(
-                "<{source_iri}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .\n"));
+                "<{source_iri}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .\n"
+            ));
             extra.push_str(&format!(
                 "<{source_iri}> <http://www.w3.org/2000/01/rdf-schema#label> {} .\n",
-                serde_json::to_string(&input.path).unwrap_or_else(|_| "\"source\"".into())));
+                serde_json::to_string(&source_label).unwrap_or_else(|_| "\"source\"".into())
+            ));
             extra.push_str(&format!(
                 "<{source_iri}> <http://www.w3.org/ns/prov#generatedAtTime> \"{}\"^^<http://www.w3.org/2001/XMLSchema#dateTime> .\n",
-                chrono::Utc::now().to_rfc3339()));
+                chrono::Utc::now().to_rfc3339()
+            ));
             let mut seen = std::collections::HashSet::new();
             for line in ntriples.lines() {
                 if let Some(subject) = line
@@ -1169,16 +1510,37 @@ impl OpenOntologiesServer {
             ntriples.push_str(&extra);
         }
 
+        // Validate generated triples in an isolated private store first.
+        let staging = GraphStore::new();
+        let generated = match staging.load_ntriples(&ntriples) {
+            Ok(c) => c,
+            Err(e) => return Self::err_json(format!("Failed to validate generated triples: {e}")),
+        };
+
+        if dry_run {
+            return serde_json::json!({
+                "ok": true,
+                "triples_generated": generated,
+                "triples_loaded": 0,
+                "rows_processed": rows.len(),
+                "mapping_fields": mapping.mappings.len(),
+                "provenance_triples": prov_triples,
+                "dry_run": true,
+            })
+            .to_string();
+        }
+
         match self.graph.load_ntriples(&ntriples) {
-            Ok(count) => {
-                serde_json::json!({
-                    "ok": true,
-                    "triples_loaded": count,
-                    "rows_processed": rows.len(),
-                    "mapping_fields": mapping.mappings.len(),
-                    "provenance_triples": prov_triples,
-                }).to_string()
-            }
+            Ok(count) => serde_json::json!({
+                "ok": true,
+                "triples_generated": generated,
+                "triples_loaded": count,
+                "rows_processed": rows.len(),
+                "mapping_fields": mapping.mappings.len(),
+                "provenance_triples": prov_triples,
+                "dry_run": false,
+            })
+            .to_string(),
             Err(e) => Self::err_json(format!("Failed to load triples: {}", e)),
         }
     }
@@ -1372,10 +1734,24 @@ impl OpenOntologiesServer {
     #[tool(name = "onto_communities", description = "Detect communities in the loaded entity graph and return a SKELETON per community: size, top members by degree, internal relations, and the bridges connecting it to other communities. Deterministic label propagation, no model involved. Use the skeletons to write one report per community, then answer corpus-wide questions (themes, overview, what is this corpus about) by reasoning over the reports instead of traversing from an anchor entity.")]
     async fn onto_communities(&self, Parameters(input): Parameters<OntoCommunitiesInput>) -> String {
         use crate::communities::Communities;
-        let detector = Communities::new(self.graph.clone());
-        match detector.detect(input.min_size.unwrap_or(3), input.top_members.unwrap_or(8)) {
+        let (_permit, graph, scoped) = if let Some(turtle) = input.ontology_turtle.as_deref() {
+            match self.build_private_graph(turtle).await {
+                Ok((p, g)) => (Some(p), g, true),
+                Err(e) => return e,
+            }
+        } else {
+            (None, self.graph.clone(), false)
+        };
+        let detector = Communities::new(graph);
+        let out = match detector.detect(input.min_size.unwrap_or(3), input.top_members.unwrap_or(8))
+        {
             Ok(json) => json,
             Err(e) => Self::err_json(e),
+        };
+        if scoped {
+            Self::stamp_request_scope(out)
+        } else {
+            out
         }
     }
 
@@ -1445,8 +1821,21 @@ impl OpenOntologiesServer {
     #[tool(name = "onto_shacl", description = "Validate the loaded ontology data against SHACL shapes. Checks the core constraint components written under `sh:property`, including `sh:minCount`, `sh:maxCount`, `sh:datatype`, `sh:class`, `sh:nodeKind`, `sh:pattern`, `sh:in`, `sh:hasValue`, `sh:or` and `sh:not`, plus `sh:sparql`. A constraint it cannot execute is listed in `skipped_constraints` and the verdict is null rather than true; that includes a count or length bound that is not a non-negative integer (`sh:minCount \"one\"`, `sh:maxCount -1`), which is never read as 0 or as unbounded. An entry there is one CONSTRAINT-EVALUATION SITE and not one shape: a single `sh:property` block carrying both `sh:minCount` and `sh:node` can produce a violation from the first and a skip entry from the second, so the SAME shape can appear in `violations` and in `skipped_constraints` at once and that is not a contradiction. Every entry names the `shape` it was written on and the `constraint` predicate that was not evaluated, which is what separates a constraint that did not run from one that ran and selected nothing. Returns a conformance report with violations, `focus_nodes` and `unmatched_shapes`, plus `scope`, which names the graphs the run READ. By default every graph in the store is read. Over a store that describes its named graphs with the temporal vocabulary (https://open-ontologies.org/temporal#) that union is a state that held at no instant, so a run with no instant named is REFUSED rather than answered: pass `valid_at` (what was TRUE then), `as_of` (what was KNOWN then) or `all_versions: true` to say the union is what you meant. A scoped run evaluates every data-side query, `sh:sparql` included, against the in-scope named graphs plus the default graph and nothing else. A snapshot that selects no graph returns `conforms: null` with its own reason rather than conforming vacuously. Class and property DECLARATION lookups are never scoped: a declaration is context-free and has the same answer at every instant. `report_format: \"turtle\"` or `\"ntriples\"` returns a W3C sh:ValidationReport graph instead of JSON; an undetermined run is written sh:conforms false plus oo:undetermined true, never sh:conforms true.")]
     async fn onto_shacl(&self, Parameters(input): Parameters<OntoShaclInput>) -> String {
         use crate::shacl::ShaclValidator;
+        let (_permit, graph, scoped) = if let Some(turtle) = input.ontology_turtle.as_deref() {
+            match self.build_private_graph(turtle).await {
+                Ok((p, g)) => (Some(p), g, true),
+                Err(e) => return e,
+            }
+        } else {
+            (None, self.graph.clone(), false)
+        };
         let shapes = if input.inline.unwrap_or(false) {
             input.shapes.clone()
+        } else if scoped {
+            match self.read_allowed_data_file(&input.shapes) {
+                Ok(c) => c,
+                Err(e) => return e,
+            }
         } else {
             match std::fs::read_to_string(&input.shapes) {
                 Ok(c) => c,
@@ -1467,10 +1856,6 @@ impl OpenOntologiesServer {
                         .to_string(),
                 );
             }
-            // Refused rather than ignored. The verified evaluator reads one
-            // N-Triples dump of the store and has no notion of a temporal
-            // scope, so honouring the argument is impossible and dropping it
-            // would answer a different question from the one that was asked.
             if input.valid_at.is_some()
                 || input.as_of.is_some()
                 || input.all_versions.unwrap_or(false)
@@ -1480,9 +1865,14 @@ impl OpenOntologiesServer {
                         .to_string(),
                 );
             }
-            return match crate::shacl_verified::validate_verified(&self.graph, &shapes) {
+            let out = match crate::shacl_verified::validate_verified(&graph, &shapes) {
                 Ok(v) => v.to_string(),
                 Err(e) => Self::err_json(e.to_string()),
+            };
+            return if scoped {
+                Self::stamp_request_scope(out)
+            } else {
+                out
             };
         }
         let request = match crate::temporal::ScopeRequest::from_args(
@@ -1493,9 +1883,14 @@ impl OpenOntologiesServer {
             Ok(r) => r,
             Err(e) => return Self::err_json(e),
         };
-        ShaclValidator::report_scoped(&self.graph, &shapes, &request)
+        let out = ShaclValidator::report_scoped(&graph, &shapes, &request)
             .and_then(|report| report.render(format))
-            .unwrap_or_else(Self::err_json)
+            .unwrap_or_else(Self::err_json);
+        if scoped {
+            Self::stamp_request_scope(out)
+        } else {
+            out
+        }
     }
 
     #[tool(name = "onto_ossie_import", description = "Compile an Apache Ossie (incubating, formerly Open Semantic Interchange) ontology document into OWL 2 DL + SHACL, and optionally load it into the active store so every other tool here works on it. Ossie is the vendor-neutral semantic-model spec backed by Snowflake, Salesforce, Databricks, dbt Labs and ~50 other platforms; its ontology module is a fact-based conceptual model (EntityType/ValueType concepts, roles, multiplicities, verbalizations, identifiers, derivation rules) that references neither RDF, OWL, SKOS nor SHACL. That means an Ossie ontology is invisible to every reasoner and validator in the semantic web stack until it is compiled. This tool does the compile: concepts become owl:Class / rdfs:Datatype, binary relationships become object/datatype properties, `identify_by` becomes owl:hasKey, unary relationships become subclasses, arity>=3 relationships are reified (W3C n-ary pattern 1), and the recognised `requires` fragment becomes XSD facets mirrored into SHACL. FOUR Ossie constructs have no OWL 2 DL expression and are carried by SHACL or by annotation instead: OneToOne onto a ValueType (that is InverseFunctionalDataProperty, forbidden in OWL 2 DL — and it is the COMMON case, since a preferred identifier is by construction a relationship to a value type), ManyToOne on arity>=3 (a tuple functional dependency), `derived_by` (a recursive rule language) and `requires` beyond scalar comparison. Every one of these is reported in `issues` and preserved verbatim as an ossie: annotation, so nothing is silently dropped. After `load=true`, run onto_reason / onto_dl_explain / onto_shacl / onto_query against a semantic model that previously had no formal semantics at all.")]
@@ -1666,11 +2061,24 @@ impl OpenOntologiesServer {
     }
 
     #[tool(name = "onto_classify_el", description = "Classify the loaded ontology by OWL 2 EL completion (#30, #324): conjunction and existentials on both sides, domains, ranges, disjointness, role hierarchy, transitive roles. Returns every derived subsumption between named classes (`owl:Thing` and `X ⊑ X` left out, unsatisfiable classes listed separately), no row cap. `complete: true` only when the input is inside EL and nothing was set aside; otherwise `complete: false`, `incompleteness` names each cause, and the OWL-RL-ext rules are unioned in (sound, not complete). For a complete classification outside EL, use `onto_reason` with `owl-dl`.")]
-    async fn onto_classify_el(&self) -> String {
-        match crate::classify_el::classify(&self.graph) {
+    async fn onto_classify_el(&self, Parameters(input): Parameters<OntoClassifyElInput>) -> String {
+        let (_permit, graph, scoped) = if let Some(turtle) = input.ontology_turtle.as_deref() {
+            match self.build_private_graph(turtle).await {
+                Ok((p, g)) => (Some(p), g, true),
+                Err(e) => return e,
+            }
+        } else {
+            (None, self.graph.clone(), false)
+        };
+        let out = match crate::classify_el::classify(&graph) {
             Ok(r) => serde_json::to_string(&r)
                 .unwrap_or_else(|e| Self::err_json(format!("serialization: {}", e))),
             Err(e) => Self::err_json(e),
+        };
+        if scoped {
+            Self::stamp_request_scope(out)
+        } else {
+            out
         }
     }
 
@@ -2316,6 +2724,20 @@ impl OpenOntologiesServer {
     #[tool(name = "onto_reason", description = "Run inference over the loaded ontology. Profiles: 'rdfs' (subclass, domain/range), 'owl-rl' (+ transitive/symmetric/inverse, sameAs, equivalentClass), 'owl-rl-ext' (+ someValuesFrom, allValuesFrom, hasValue, intersectionOf, unionOf), 'owl-dl' (SHIQ tableaux: satisfiability, classification, qualified number restrictions with node merging, inverse/symmetric roles, functional properties, parallel agent-based classification, explanation traces, ABox reasoning. Nominals are not implemented: owl:oneOf is not read and owl:hasValue is approximated as an atomic concept, so an ontology that uses either returns undetermined classes rather than a classification. Datatype ranges are skipped). Materializes inferred triples. Set `inference_graph` to keep them in a separate graph, where nothing downstream can read an inference as an assertion and a Turtle/RDF-XML save cannot publish one. Pass `rules_file` to evaluate a SUPPLIED Horn rule table instead of a built-in profile: it needs `certificate_dir`, materialises nothing, and writes a certificate the proved-sound Lean checker verifies with `lake exe oo-horn check`. The verdict comes from that checker and not from here, because rules you supply are assumed and never checked: a conclusion then holds in every model of the asserted graph that ALSO satisfies your rules. With `certificate_dir` the run ALSO looks for a contradiction in the closure it reached, and writes refutation.tsv when it finds one the Lean refutation checker can judge: `lake exe oo-refute check`, or `oo-refute guard` which refuses the derivation certificate over a graph it can refute. Seventeen OWL 2 RL rules conclude false, ten are detected here and exactly ONE, cax-dw, is certifiable, because OOCert.RefuteConditions carries a semantic condition for that rule alone. The other nine are reported as `clash_found_by_this_engine` with no file written, and that word is not the checker's `unsatisfiable_under_disjointness`: an engine opinion and a machine-checked result never share a string here. cax-dw needs an INDIVIDUAL in two disjoint classes, so a TBox unsatisfiable with no individual asserted is invisible to this route; profile 'owl-dl' sees that case and its answer carries no certificate. No clash found is never a consistency result. Every report carries `scope`, the graphs the run READ, and a certificate directory also gets `scope.tsv`: the Lean checkers verify the steps against the triples in asserted.tsv and cannot ask where those triples came from, so a certificate over one snapshot and a certificate over the union of every version are indistinguishable as files and only one is about a state that existed. Over a store that describes its named graphs with the temporal vocabulary (https://open-ontologies.org/temporal#), a run with no instant named is REFUSED: pass `valid_at`, `as_of` or `all_versions: true`. NO run over a versioned store materialises and it says so, whether scoped or `all_versions`: the default graph and an undescribed inference graph are both in scope at every instant, so a conclusion written to either becomes an axiom of every snapshot, and an `all_versions` closure was drawn from a state that held at no instant. Pass `materialize: false`. A scoped run also drops any graph holding this engine's own materialised inferences from what it reads, and records the drop. Scoped runs are not available for 'owl-dl'.")]
     async fn onto_reason(&self, Parameters(input): Parameters<OntoReasonInput>) -> String {
         use crate::reason::Reasoner;
+        let (_permit, graph, scoped) = if let Some(turtle) = input.ontology_turtle.as_deref() {
+            if input.certificate_dir.is_some() || input.rules_file.is_some() {
+                return Self::err_coded(
+                    "invalid_arguments",
+                    "request-local evaluation rejects certificate_dir and rules_file",
+                );
+            }
+            match self.build_private_graph(turtle).await {
+                Ok((p, g)) => (Some(p), g, true),
+                Err(e) => return e,
+            }
+        } else {
+            (None, self.graph.clone(), false)
+        };
         // Resolved before anything else: which graphs a run reads decides what
         // its answer is about, so a request that cannot be honoured is refused
         // rather than carried into a run that then reports a scope it did not
@@ -2328,12 +2750,6 @@ impl OpenOntologiesServer {
             Ok(r) => r,
             Err(e) => return Self::err_json(e),
         };
-        // A supplied Horn rule table takes a different path: it is evaluated
-        // instead of a built-in profile, it materialises nothing, and the
-        // response carries no verdict, because a rule the caller wrote is an
-        // assumption and `oo-horn check` is what pronounces on a certificate
-        // over it. Anything the caller asked for that this path cannot honour
-        // is refused rather than ignored in silence.
         if let Some(rules_file) = input.rules_file.as_deref() {
             let Some(dir) = input.certificate_dir.as_deref() else {
                 return serde_json::json!({
@@ -2353,7 +2769,7 @@ impl OpenOntologiesServer {
                 .to_string();
             }
             return Reasoner::run_horn_scoped(
-                &self.graph,
+                &graph,
                 std::path::Path::new(rules_file),
                 std::path::Path::new(dir),
                 &request,
@@ -2368,12 +2784,31 @@ impl OpenOntologiesServer {
             crate::reason::InferenceTarget::DefaultGraph
         };
         let dir = input.certificate_dir.as_deref().map(std::path::Path::new);
-        Reasoner::run_scoped(&self.graph, profile, materialize, target, dir, &request)
-            .unwrap_or_else(Self::err_json)
+        let out = Reasoner::run_scoped(&graph, profile, materialize, target, dir, &request)
+            .unwrap_or_else(Self::err_json);
+        if scoped {
+            Self::stamp_request_scope(out)
+        } else {
+            out
+        }
     }
 
     #[tool(name = "onto_justify", description = "AXIOM PINPOINTING: which ASSERTED triples are responsible for a conclusion, or for a contradiction. Returns the MINIMAL sets (justifications, MinAs), not a support set: a set that is not minimal blames axioms that had nothing to do with the conclusion, and an engineer who deletes one and watches the conclusion survive learns to distrust the tool. Pass `triple` for a conclusion or `inconsistency: true` for the clash, never both. Pass `candidate` to CHECK a set someone else produced instead of searching: it comes back `minimal_justification`, `not_a_justification_not_minimal` with the removable triples named, or `not_a_justification_target_not_reached`. THREE DIFFERENT THINGS ARE CLAIMED HERE AND THEY CARRY THREE DIFFERENT WORDS. Sufficiency is re-run and CAN be machine-checked: every justification was produced by running the engine over exactly that subset, and with `certificate_dir` the run is repeated with a certificate so `lake exe oo-cert` verifies under OOCert.certificate_sound that the subset really does entail the conclusion. Minimality is re-run and is NOT machine-checked: for every element of every justification the engine is run again without it and the conclusion must be gone, which is a property of this engine verified by execution and no theorem. Completeness of the LIST is an algorithm's claim: all justifications are enumerated by Reiter's hitting-set tree over the same oracle, bounded by max_justifications (default 16) and max_oracle_calls (default 400), and `truncated` says when a bound fired and which one. Reiter's construction is complete for a MONOTONE oracle and this engine has one non-monotone corner: a restriction node or list node carrying two values for a functional position contributes one, chosen by hash order, so where that occurs a justification can be MISSED. No justification returned can be wrong, because each was re-run. The first justification costs no re-run at all, because the derivation DAG already carries it; everything after that is one full fixpoint per node, which is the entire cost of this tool on a large ontology. For `inconsistency` the verdict explained is `clash_found_by_this_engine` and NEVER the Lean checker's `unsatisfiable_under_disjointness`: ten of the seventeen OWL 2 RL rules that conclude false are looked for, so no clash found is not a consistency result. A justification is a statement about THIS engine's rule table, 29 of OWL 2 RL's 78 rules. `owl-dl` is refused rather than answered emptily.")]
     async fn onto_justify(&self, Parameters(input): Parameters<OntoJustifyInput>) -> String {
+        let (_permit, graph, scoped) = if let Some(turtle) = input.ontology_turtle.as_deref() {
+            if input.certificate_dir.is_some() {
+                return Self::err_coded(
+                    "invalid_arguments",
+                    "request-local evaluation rejects certificate_dir and rules_file",
+                );
+            }
+            match self.build_private_graph(turtle).await {
+                Ok((p, g)) => (Some(p), g, true),
+                Err(e) => return e,
+            }
+        } else {
+            (None, self.graph.clone(), false)
+        };
         let mut opts = crate::justify::JustifyOptions {
             profile: input.profile.unwrap_or_else(|| "owl-rl".to_string()),
             ..Default::default()
@@ -2388,15 +2823,20 @@ impl OpenOntologiesServer {
             .certificate_dir
             .as_deref()
             .map(|d| std::path::PathBuf::from(expand_tilde(d)));
-        crate::justify::justify(
-            &self.graph,
+        let out = crate::justify::justify(
+            &graph,
             input.triple.as_deref(),
             input.inconsistency.unwrap_or(false),
             input.candidate.as_deref(),
             &opts,
         )
         .map(|v| v.to_string())
-        .unwrap_or_else(Self::err_json)
+        .unwrap_or_else(Self::err_json);
+        if scoped {
+            Self::stamp_request_scope(out)
+        } else {
+            out
+        }
     }
 
     #[tool(name = "onto_repair", description = "WEIGHTED REPAIR: the cheapest set of ASSERTED axioms whose removal makes every class coherent, with the conflicts each dropped axiom breaks. onto_defects says THAT a class can have no instances and onto_justify says WHICH axioms are responsible; this says WHICH TO DROP. COHERENCE IS JUDGED IN ONE FRAGMENT ONLY, the pairwise part of what onto_defects judges: asserted rdfs:subClassOf and owl:disjointWith between two IRIs, plus owl:equivalentClass between two IRIs as one axiom read as two subclass edges; a class is incoherent when it reaches X and Y through rdfs:subClassOf* and X owl:disjointWith Y. Class expressions, owl:AllDisjointClasses, owl:disjointUnionOf, owl:complementOf and property axioms are NOT read and are COUNTED under `scope.not_considered`, so a class coherent here can still be empty under the whole ontology, and onto_defects, which does read owl:AllDisjointClasses and owl:disjointUnionOf, can report a class this tool calls coherent. WEIGHTS: `weight_property` names the annotation on each axiom's owl:Axiom reification; unannotated axioms get `default_weight` (1). `weights: cost` (default) minimises the summed weight of what is dropped. `weights: probability` minimises the summed LOG-ODDS ln(p/(1-p)) of what is dropped, which is the most probable coherent subset under independence; summing raw probabilities is NOT, and the two disagree (conflicts {a=0.6,c=0.9} and {b=0.6,c=0.9}: cost drops c, probability drops a and b). p = 1 is hard and never dropped, and a conflict of hard axioms only is reported under `unrepairable`; p <= 0.5 costs nothing to drop and is dropped whenever it is in a conflict, with that reason. THE SEARCH is implicit hitting sets (Davies and Bacchus, CP 2011): a hitting set of the conflicts collected so far, remove it, re-check, collect a conflict the removal missed, repeat. Rounds use a greedy hitting set; once a greedy repair is coherent the EXACT minimum-cost one is computed by branch and bound, and when that one comes out coherent the repair is optimal, an argument that relies on monotonicity, which holds in this fragment. `max_nodes` (100000) and `max_rounds` (500) bound it, and a bound that fires gives `optimal: false`, the best repair found, `lower_bound`, and the bound's name. THREE DIFFERENT THINGS ARE CLAIMED AND THEY CARRY THREE DIFFERENT WORDS. Conflicts are RE-RUN: each is checked over exactly its own axioms, where its class is incoherent, and without each axiom, where it is not. Coherence is RE-RUN: the repaired fragment is checked again from scratch, and with `out` the written Turtle is read back and checked again by this tool and by onto_defects. Optimality is REFUTED BY oo-lrat when `certificate_dir` is given: the claim that no set of soft axioms with scaled integer cost at most w*-1 hits every collected conflict is written as CNF (one variable per axiom, one clause per conflict, the cost bound as a reduced BDD), picosat refutes it and oo-lrat checks the proof under Lrat.unsat_of_check; that the CNF states the claim is the encoder's, not a theorem. Without picosat or oo-lrat the status is `undetermined`, never `refuted`. Costs are scaled to integers and the output says by how much and whether exactly. Reads the loaded store and does NOT change it.")]
@@ -2567,15 +3007,52 @@ impl OpenOntologiesServer {
     #[tool(name = "onto_dl_explain", description = "Explain why a class is unsatisfiable using DL tableaux reasoning. Returns an explanation trace showing the logical contradictions that make the class impossible to instantiate.")]
     async fn onto_dl_explain(&self, Parameters(input): Parameters<OntoDlExplainInput>) -> String {
         use crate::tableaux::DlReasoner;
-        DlReasoner::explain_class(&self.graph, &input.class_iri)
-            .unwrap_or_else(Self::err_json)
+        let class_iri = match crate::rdf_bindings::iri(&input.class_iri) {
+            Ok(n) => n.to_string(),
+            Err(e) => return Self::err_coded("invalid_arguments", e),
+        };
+        let (_permit, graph, scoped) = if let Some(turtle) = input.ontology_turtle.as_deref() {
+            match self.build_private_graph(turtle).await {
+                Ok((p, g)) => (Some(p), g, true),
+                Err(e) => return e,
+            }
+        } else {
+            (None, self.graph.clone(), false)
+        };
+        let out = DlReasoner::explain_class(&graph, &class_iri).unwrap_or_else(Self::err_json);
+        if scoped {
+            Self::stamp_request_scope(out)
+        } else {
+            out
+        }
     }
 
     #[tool(name = "onto_dl_check", description = "Check if one class is subsumed by another using DL tableaux reasoning. Returns whether sub_class is a subclass of super_class, with justification.")]
     async fn onto_dl_check(&self, Parameters(input): Parameters<OntoDlCheckInput>) -> String {
         use crate::tableaux::DlReasoner;
-        DlReasoner::check_subsumption(&self.graph, &input.sub_class, &input.super_class)
-            .unwrap_or_else(Self::err_json)
+        let sub_class = match crate::rdf_bindings::iri(&input.sub_class) {
+            Ok(n) => n.to_string(),
+            Err(e) => return Self::err_coded("invalid_arguments", e),
+        };
+        let super_class = match crate::rdf_bindings::iri(&input.super_class) {
+            Ok(n) => n.to_string(),
+            Err(e) => return Self::err_coded("invalid_arguments", e),
+        };
+        let (_permit, graph, scoped) = if let Some(turtle) = input.ontology_turtle.as_deref() {
+            match self.build_private_graph(turtle).await {
+                Ok((p, g)) => (Some(p), g, true),
+                Err(e) => return e,
+            }
+        } else {
+            (None, self.graph.clone(), false)
+        };
+        let out = DlReasoner::check_subsumption(&graph, &sub_class, &super_class)
+            .unwrap_or_else(Self::err_json);
+        if scoped {
+            Self::stamp_request_scope(out)
+        } else {
+            out
+        }
     }
 
     // ── v2: Lifecycle tools ─────────────────────────────────────────────────
