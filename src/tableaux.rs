@@ -188,6 +188,42 @@ impl Concept {
             }
         }
     }
+
+    /// Push negation inward to produce NNF, returning `None` if complementing
+    /// a `MaxCard(_, u32::MAX, _)` would exceed the `u32` representation range.
+    pub(crate) fn try_negate(&self) -> Option<Concept> {
+        match self {
+            Concept::Top => Some(Concept::Bottom),
+            Concept::Bottom => Some(Concept::Top),
+            Concept::Atom(a) => Some(Concept::NegAtom(*a)),
+            Concept::NegAtom(a) => Some(Concept::Atom(*a)),
+            Concept::And(cs) => {
+                let mut parts: Vec<_> =
+                    cs.iter().map(|c| c.try_negate()).collect::<Option<Vec<_>>>()?;
+                parts.sort();
+                Some(Concept::Or(parts))
+            }
+            Concept::Or(cs) => {
+                let mut parts: Vec<_> =
+                    cs.iter().map(|c| c.try_negate()).collect::<Option<Vec<_>>>()?;
+                parts.sort();
+                Some(Concept::And(parts))
+            }
+            Concept::Exists(r, c) => Some(Concept::ForAll(*r, Box::new(c.try_negate()?))),
+            Concept::ForAll(r, c) => Some(Concept::Exists(*r, Box::new(c.try_negate()?))),
+            Concept::MinCard(r, n, c) => {
+                if *n == 0 {
+                    Some(Concept::Bottom)
+                } else {
+                    Some(Concept::MaxCard(*r, n - 1, c.clone()))
+                }
+            }
+            Concept::MaxCard(r, n, c) => {
+                let next = n.checked_add(1)?;
+                Some(Concept::MinCard(*r, next, c.clone()))
+            }
+        }
+    }
 }
 
 /// Pre-NNF concept used during OWL parsing.
@@ -206,34 +242,137 @@ enum RawConcept {
 }
 
 impl RawConcept {
-    fn to_nnf(&self) -> Concept {
+    /// Convert to NNF while preserving double-negated maximal cardinalities
+    /// and tracking whether any complement overflowed `u32::MAX`.
+    fn to_nnf_checked(&self) -> (Concept, bool) {
         match self {
-            RawConcept::Top => Concept::Top,
-            RawConcept::Bottom => Concept::Bottom,
-            RawConcept::Named(id) => Concept::Atom(*id),
-            RawConcept::Not(inner) => inner.to_nnf().negate(),
+            RawConcept::Top => (Concept::Top, false),
+            RawConcept::Bottom => (Concept::Bottom, false),
+            RawConcept::Named(id) => (Concept::Atom(*id), false),
+            RawConcept::Not(inner) => inner.to_negated_nnf_checked(),
             RawConcept::And(cs) => {
-                let mut parts: Vec<_> = cs.iter().map(|c| c.to_nnf()).collect();
+                let mut overflow = false;
+                let mut parts: Vec<_> = cs
+                    .iter()
+                    .map(|c| {
+                        let (nnf, ov) = c.to_nnf_checked();
+                        overflow |= ov;
+                        nnf
+                    })
+                    .collect();
                 parts.sort();
-                match parts.len() {
+                let concept = match parts.len() {
                     0 => Concept::Top,
                     1 => parts.remove(0),
                     _ => Concept::And(parts),
-                }
+                };
+                (concept, overflow)
             }
             RawConcept::Or(cs) => {
-                let mut parts: Vec<_> = cs.iter().map(|c| c.to_nnf()).collect();
+                let mut overflow = false;
+                let mut parts: Vec<_> = cs
+                    .iter()
+                    .map(|c| {
+                        let (nnf, ov) = c.to_nnf_checked();
+                        overflow |= ov;
+                        nnf
+                    })
+                    .collect();
                 parts.sort();
-                match parts.len() {
+                let concept = match parts.len() {
                     0 => Concept::Bottom,
                     1 => parts.remove(0),
                     _ => Concept::Or(parts),
+                };
+                (concept, overflow)
+            }
+            RawConcept::Exists(r, c) => {
+                let (c_nnf, ov) = c.to_nnf_checked();
+                (Concept::Exists(*r, Box::new(c_nnf)), ov)
+            }
+            RawConcept::ForAll(r, c) => {
+                let (c_nnf, ov) = c.to_nnf_checked();
+                (Concept::ForAll(*r, Box::new(c_nnf)), ov)
+            }
+            RawConcept::MinCard(r, n, c) => {
+                let (c_nnf, ov) = c.to_nnf_checked();
+                (Concept::MinCard(*r, *n, Box::new(c_nnf)), ov)
+            }
+            RawConcept::MaxCard(r, n, c) => {
+                let (c_nnf, ov) = c.to_nnf_checked();
+                (Concept::MaxCard(*r, *n, Box::new(c_nnf)), ov)
+            }
+        }
+    }
+
+    fn to_negated_nnf_checked(&self) -> (Concept, bool) {
+        match self {
+            RawConcept::Top => (Concept::Bottom, false),
+            RawConcept::Bottom => (Concept::Top, false),
+            RawConcept::Named(id) => (Concept::NegAtom(*id), false),
+            RawConcept::Not(inner) => inner.to_nnf_checked(),
+            RawConcept::And(cs) => {
+                let mut overflow = false;
+                let mut parts: Vec<_> = cs
+                    .iter()
+                    .map(|c| {
+                        let (nnf, ov) = c.to_negated_nnf_checked();
+                        overflow |= ov;
+                        nnf
+                    })
+                    .collect();
+                parts.sort();
+                let concept = match parts.len() {
+                    0 => Concept::Bottom,
+                    1 => parts.remove(0),
+                    _ => Concept::Or(parts),
+                };
+                (concept, overflow)
+            }
+            RawConcept::Or(cs) => {
+                let mut overflow = false;
+                let mut parts: Vec<_> = cs
+                    .iter()
+                    .map(|c| {
+                        let (nnf, ov) = c.to_negated_nnf_checked();
+                        overflow |= ov;
+                        nnf
+                    })
+                    .collect();
+                parts.sort();
+                let concept = match parts.len() {
+                    0 => Concept::Top,
+                    1 => parts.remove(0),
+                    _ => Concept::And(parts),
+                };
+                (concept, overflow)
+            }
+            RawConcept::Exists(r, c) => {
+                let (c_nnf, ov) = c.to_negated_nnf_checked();
+                (Concept::ForAll(*r, Box::new(c_nnf)), ov)
+            }
+            RawConcept::ForAll(r, c) => {
+                let (c_nnf, ov) = c.to_negated_nnf_checked();
+                (Concept::Exists(*r, Box::new(c_nnf)), ov)
+            }
+            RawConcept::MinCard(r, n, c) => {
+                let (c_nnf, ov) = c.to_nnf_checked();
+                if *n == 0 {
+                    (Concept::Bottom, ov)
+                } else {
+                    (Concept::MaxCard(*r, n - 1, Box::new(c_nnf)), ov)
                 }
             }
-            RawConcept::Exists(r, c) => Concept::Exists(*r, Box::new(c.to_nnf())),
-            RawConcept::ForAll(r, c) => Concept::ForAll(*r, Box::new(c.to_nnf())),
-            RawConcept::MinCard(r, n, c) => Concept::MinCard(*r, *n, Box::new(c.to_nnf())),
-            RawConcept::MaxCard(r, n, c) => Concept::MaxCard(*r, *n, Box::new(c.to_nnf())),
+            RawConcept::MaxCard(r, n, c) => {
+                let (c_nnf, mut ov) = c.to_nnf_checked();
+                match n.checked_add(1) {
+                    Some(next) => (Concept::MinCard(*r, next, Box::new(c_nnf)), ov),
+                    None => {
+                        ov = true;
+                        (Concept::MinCard(*r, u32::MAX, Box::new(c_nnf)), ov)
+                    }
+                }
+            }
         }
     }
 }
@@ -408,6 +547,7 @@ struct OwlParser {
     /// Every role's inverse, both directions, from `owl:inverseOf` between two
     /// IRIs and from the anonymous inverse expressions `role_of` reads.
     inverse: HashMap<u32, u32>,
+    unrepresentable_cardinality: bool,
 }
 
 /// The name minted for the inverse of a role that has no named inverse.
@@ -424,7 +564,14 @@ impl OwlParser {
             index: TripleIndex::new(&triples),
             interner: Interner::new(),
             inverse: HashMap::new(),
+            unrepresentable_cardinality: false,
         }
+    }
+
+    fn convert_nnf(&mut self, raw: &RawConcept) -> Concept {
+        let (concept, overflow) = raw.to_nnf_checked();
+        self.unrepresentable_cardinality |= overflow;
+        concept
     }
 
     /// The role a property node denotes, reading `[ owl:inverseOf p ]` as the
@@ -720,7 +867,9 @@ impl OwlParser {
         for (sub_str, sup_str) in subclass_pairs {
             let sub = self.parse_class_expr(&sub_str);
             let sup = self.parse_class_expr(&sup_str);
-            axioms.push((sub.to_nnf(), sup.to_nnf()));
+            let sub_nnf = self.convert_nnf(&sub);
+            let sup_nnf = self.convert_nnf(&sup);
+            axioms.push((sub_nnf, sup_nnf));
         }
 
         // Collect EquivalentClass axioms (→ bidirectional SubClassOf)
@@ -747,8 +896,8 @@ impl OwlParser {
         for (a_str, b_str) in equiv_pairs {
             let a = self.parse_class_expr(&a_str);
             let b = self.parse_class_expr(&b_str);
-            let a_nnf = a.to_nnf();
-            let b_nnf = b.to_nnf();
+            let a_nnf = self.convert_nnf(&a);
+            let b_nnf = self.convert_nnf(&b);
             // Keep the definition in structural form. Realization needs to know that a
             // named class IS a particular conjunction, which cannot be recovered from the
             // GCI encoding once negation has been pushed through it.
@@ -811,7 +960,7 @@ impl OwlParser {
             let Some(raw) = self.try_parse_complex(&subject) else {
                 continue;
             };
-            let body = raw.to_nnf();
+            let body = self.convert_nnf(&raw);
             let id = self.interner.intern(&subject);
             named_classes.insert(id);
             let head = Concept::Atom(id);
@@ -844,8 +993,10 @@ impl OwlParser {
             }
         }
         for (a_str, b_str) in disjoint_raw {
-            let a = self.parse_class_expr(&a_str).to_nnf();
-            let b = self.parse_class_expr(&b_str).to_nnf();
+            let a_raw = self.parse_class_expr(&a_str);
+            let b_raw = self.parse_class_expr(&b_str);
+            let a = self.convert_nnf(&a_raw);
+            let b = self.convert_nnf(&b_raw);
             disjoint_pairs.push((a, b));
         }
 
@@ -868,16 +1019,16 @@ impl OwlParser {
         all_disjoint.sort();
         for node in all_disjoint {
             let Some(head) = self.index.object(&node, OWL_MEMBERS) else { continue };
-            let members: Vec<Concept> = self
-                .index
-                .walk_list(&head)
+            let raw_members = self.index.walk_list(&head);
+            let members: Vec<Concept> = raw_members
                 .iter()
                 .map(|m| {
                     if m.starts_with('<') && m != OWL_THING && m != OWL_NOTHING {
                         let id = self.interner.intern(m);
                         named_classes.insert(id);
                     }
-                    self.parse_class_expr(m).to_nnf()
+                    let raw = self.parse_class_expr(m);
+                    self.convert_nnf(&raw)
                 })
                 .collect();
             for i in 0..members.len() {
@@ -909,7 +1060,8 @@ impl OwlParser {
                         let mid = self.interner.intern(m);
                         named_classes.insert(mid);
                     }
-                    self.parse_class_expr(m).to_nnf()
+                    let raw = self.parse_class_expr(m);
+                    self.convert_nnf(&raw)
                 })
                 .collect();
             let union = match members.len() {
@@ -970,7 +1122,8 @@ impl OwlParser {
                 continue;
             }
             let role = self.role_of(&prop_str);
-            let cls = self.parse_class_expr(&cls_str).to_nnf();
+            let cls_raw = self.parse_class_expr(&cls_str);
+            let cls = self.convert_nnf(&cls_raw);
             if cls_str.starts_with('<') && cls_str != OWL_NOTHING {
                 let id = self.interner.intern(&cls_str);
                 named_classes.insert(id);
@@ -1086,7 +1239,8 @@ impl OwlParser {
                     // Anonymous class expression: parse it and attach the concept
                     // so the constraint reaches the tableau. A blank node is never a
                     // named class, so this is disjoint from the branch below.
-                    let concept = self.parse_class_expr(t).to_nnf();
+                    let raw = self.parse_class_expr(t);
+                    let concept = self.convert_nnf(&raw);
                     individual_anon_types.entry(ind_id).or_default().push(concept);
                     continue;
                 }
@@ -1164,6 +1318,7 @@ impl OwlParser {
             role_assertions,
             data_assertions,
             definitions,
+            unrepresentable_cardinality: self.unrepresentable_cardinality,
         }
     }
 
@@ -1357,6 +1512,7 @@ pub(crate) struct ParseResult {
     pub(crate) data_assertions: Vec<(u32, u32, u32)>,
     /// Named class → the concept it is defined as being equivalent to.
     pub(crate) definitions: HashMap<u32, Concept>,
+    pub(crate) unrepresentable_cardinality: bool,
 }
 
 /// The OWL parser's reading of a triple set, before `ProcessedTBox` absorbs it.
@@ -1422,6 +1578,7 @@ struct Absorber<'a> {
     /// One fresh atom per distinct conjunction of named classes.
     and_names: HashMap<Vec<u32>, u32>,
     fresh: usize,
+    unrepresentable_cardinality: bool,
 }
 
 impl<'a> Absorber<'a> {
@@ -1552,7 +1709,14 @@ impl<'a> Absorber<'a> {
         };
         if !rest.is_empty() {
             let unabsorbed = if rest.len() == 1 { rest.remove(0) } else { Concept::And(rest) };
-            let body = disjunction(vec![unabsorbed.negate(), rhs]);
+            let neg_unabsorbed = match unabsorbed.try_negate() {
+                Some(neg) => neg,
+                None => {
+                    self.unrepresentable_cardinality = true;
+                    unabsorbed.negate()
+                }
+            };
+            let body = disjunction(vec![neg_unabsorbed, rhs]);
             if atoms.is_empty() {
                 self.gcis.push(body);
             } else {
@@ -1639,6 +1803,8 @@ struct ProcessedTBox {
     role_domain: HashMap<u32, Vec<Concept>>,
     /// Effective rdfs:range per role, likewise. Applied to the TARGET node.
     role_range: HashMap<u32, Vec<Concept>>,
+    /// Any parsed/absorbed axiom negated a `MaxCard(_, u32::MAX, _)`.
+    unrepresentable_cardinality: bool,
 }
 
 /// Role-level axioms, grouped so `ProcessedTBox::new` keeps a workable
@@ -1660,6 +1826,7 @@ impl ProcessedTBox {
         disjoint_pairs: &[(Concept, Concept)],
         roles: RoleAxioms<'_>,
         interner: &mut Interner,
+        initial_unrepresentable: bool,
     ) -> Self {
         let RoleAxioms {
             mut transitive_roles,
@@ -1719,6 +1886,7 @@ impl ProcessedTBox {
             exists_names: HashMap::new(),
             and_names: HashMap::new(),
             fresh: 0,
+            unrepresentable_cardinality: false,
         };
         for (sub, sup) in axioms {
             absorber.absorb(sub.clone(), sup.clone());
@@ -1776,8 +1944,15 @@ impl ProcessedTBox {
             absorber.gcis.push(Concept::MaxCard(inv, 1, Box::new(Concept::Top)));
         }
 
-        let Absorber { inverse: inverse_roles, concept_defs, binary_defs, gcis, domains, .. } =
-            absorber;
+        let Absorber {
+            inverse: inverse_roles,
+            concept_defs,
+            binary_defs,
+            gcis,
+            domains,
+            unrepresentable_cardinality: absorber_unrepresentable,
+            ..
+        } = absorber;
 
         // The role hierarchy, closed under inverses (`r ⊑ s` gives `r⁻ ⊑ s⁻`)
         // and then transitively, which is what `successors` and the domain
@@ -1892,6 +2067,7 @@ impl ProcessedTBox {
             class_closure,
             role_domain,
             role_range,
+            unrepresentable_cardinality: initial_unrepresentable || absorber_unrepresentable,
         }
     }
 }
@@ -2237,6 +2413,15 @@ impl Tableau {
     }
 
     fn decide(&mut self, concept: &Concept) -> Verdict {
+        if self.tbox.unrepresentable_cardinality {
+            if self.trace.enabled {
+                self.trace.record(&format!(
+                    "Aborted tableau for {}: TBox contains unrepresentable cardinality complement above u32::MAX",
+                    self.trace.concept(concept)
+                ));
+            }
+            return Verdict::Unknown;
+        }
         if self.trace.enabled {
             self.trace.record(&format!("Start tableau for {}", self.trace.concept(concept)));
         }
@@ -3422,6 +3607,7 @@ impl DlReasoner {
                 role_ranges: &result.role_ranges,
             },
             &mut result.interner,
+            result.unrepresentable_cardinality,
         ));
 
         Ok(Self {
@@ -3580,7 +3766,10 @@ impl DlReasoner {
         sup: &Concept,
         deadline: Option<Instant>,
     ) -> Verdict {
-        let mut test = vec![sub.clone(), sup.negate()];
+        let Some(neg_sup) = sup.try_negate() else {
+            return Verdict::Unknown;
+        };
+        let mut test = vec![sub.clone(), neg_sup];
         test.sort();
         self.decide_satisfiable_within(&Concept::And(test), deadline)
     }
@@ -3606,7 +3795,10 @@ impl DlReasoner {
     /// Subsumption as a three-valued verdict. `Unsatisfiable` on the negated
     /// test concept means the subsumption holds.
     pub fn decide_subsumption(&self, sub: &Concept, sup: &Concept) -> Verdict {
-        let mut test = vec![sub.clone(), sup.negate()];
+        let Some(neg_sup) = sup.try_negate() else {
+            return Verdict::Unknown;
+        };
+        let mut test = vec![sub.clone(), neg_sup];
         test.sort();
         self.decide_satisfiable(&Concept::And(test))
     }
@@ -3686,7 +3878,16 @@ impl DlReasoner {
         sub: &Concept,
         sup: &Concept,
     ) -> (bool, Vec<String>) {
-        let mut test = vec![sub.clone(), sup.negate()];
+        let Some(neg_sup) = sup.try_negate() else {
+            return (
+                false,
+                vec![
+                    "Subsumption undecided: superconcept complement exceeds u32::MAX cardinality"
+                        .to_string(),
+                ],
+            );
+        };
+        let mut test = vec![sub.clone(), neg_sup];
         test.sort();
         let test_concept = Concept::And(test);
         let (verdict, steps) = self.traced_decide(&test_concept, self.phase_deadline());
@@ -4365,6 +4566,18 @@ impl DlReasoner {
             };
         }
 
+        if self.tbox.unrepresentable_cardinality {
+            return ABoxResult {
+                consistent: true,
+                undecided: true,
+                individuals_checked: 0,
+                steps: 0,
+                stopped_by: None,
+                clock: None,
+                inferred_types: HashMap::new(),
+            };
+        }
+
         let (mut tableau, ind_to_node, individuals_checked) = self.build_abox_tableau(global);
 
         // Same three-valued discipline as everywhere else: exhausting the
@@ -4888,7 +5101,15 @@ impl DlReasoner {
             "complete": verdict != Verdict::Unknown,
             "explanation": explanation,
             "explanation_kind": "bounded_tableau_diagnostic_not_minimal_axiom_proof",
-            "reason": if verdict == Verdict::Unknown { Some("budget_exhausted") } else { None },
+            "reason": if verdict == Verdict::Unknown {
+                if self.tbox.unrepresentable_cardinality {
+                    Some("unrepresentable_cardinality")
+                } else {
+                    Some("budget_exhausted")
+                }
+            } else {
+                None
+            },
         }).to_string())
     }
 
@@ -4919,7 +5140,8 @@ impl DlReasoner {
             .copied()
             .ok_or_else(|| anyhow::anyhow!("Unknown class: {}", sup_iri))?;
 
-        let mut parts = vec![Concept::Atom(sub_id), Concept::Atom(sup_id).negate()];
+        let neg_sup = Concept::Atom(sup_id).try_negate().unwrap_or(Concept::NegAtom(sup_id));
+        let mut parts = vec![Concept::Atom(sub_id), neg_sup];
         parts.sort();
         let (verdict, trace) = self.traced_decide(&Concept::And(parts), self.phase_deadline());
         let subsumed: Option<bool> = match verdict {
@@ -4935,7 +5157,15 @@ impl DlReasoner {
             "trace": trace,
             "complete": verdict != Verdict::Unknown,
             "explanation_kind": "bounded_tableau_diagnostic_not_minimal_axiom_proof",
-            "reason": if verdict == Verdict::Unknown { Some("budget_exhausted") } else { None },
+            "reason": if verdict == Verdict::Unknown {
+                if self.tbox.unrepresentable_cardinality {
+                    Some("unrepresentable_cardinality")
+                } else {
+                    Some("budget_exhausted")
+                }
+            } else {
+                None
+            },
         })
         .to_string())
     }
