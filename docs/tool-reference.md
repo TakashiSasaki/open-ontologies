@@ -74,7 +74,7 @@ it withheld.
 ## Every tool
 
 
-124 tools.
+125 tools.
 
 | Tool | What it does |
 | --- | --- |
@@ -85,6 +85,7 @@ it withheld.
 | `graph_projection_entailment_check` | Does a retrieved slice still support the claims an answer rests on? Supply the claims as Turtle (goals_ttl); for each one this reports whether the projection entails it exactly when the source does, under one pinned rule profile, with a machine-checked Lean certificate (OOCert.certificate_sound) for each claim the… |
 | `graph_projection_lossy_check` | Audit a projected Turtle slice against the loaded ontology's full neighbourhood of the seed IRIs. |
 | `onto_action_applicable` | Evaluate a registered action's SPARQL preconditions against the loaded graph under the given parameter bindings. |
+| `onto_action_info` | Inspect registered action schemas and whole-term binding diagnostics read-only. |
 | `onto_action_apply` | Apply a registered action's effects with the given parameter bindings. |
 | `onto_action_apply_concurrent` | Fire a tick of concurrent BC+ actions atomically. |
 | `onto_action_list` | List the names of all action schemas registered in this server's Dynamics store. |

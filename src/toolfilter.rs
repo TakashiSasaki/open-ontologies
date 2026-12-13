@@ -358,7 +358,8 @@ const PROFILES: &[(&str, &str, &[&str])] = &[
         "Act on the graph under laws: registered actions, BC+ invariants and \
          defaults, PDDL compilation and plan validation.",
         &[
-            "onto_action_register", "onto_action_list", "onto_action_applicable",
+            "onto_action_register", "onto_action_list", "onto_action_info",
+            "onto_action_applicable",
             "onto_action_apply", "onto_action_apply_concurrent", "onto_certify_action",
             "onto_invariant_register", "onto_invariant_list", "onto_invariant_remove",
             "onto_invariant_check", "onto_default_register", "onto_default_apply",
@@ -507,6 +508,7 @@ pub fn expand_group(name: &str) -> &'static [&'static str] {
         // Read-only inspection tools (safe to expose to untrusted callers).
         "read_only" | "read" => &[
             "onto_status",
+            "onto_action_info",
             "onto_validate",
             "onto_query",
             "onto_stats",

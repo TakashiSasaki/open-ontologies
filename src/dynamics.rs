@@ -631,6 +631,46 @@ pub fn list_names(db: &StateDb) -> anyhow::Result<Vec<String>> {
     Ok(rows)
 }
 
+/// Read-only lookup of one action schema without creating tables on an empty DB.
+pub fn lookup_readonly(db: &StateDb, name: &str) -> anyhow::Result<Option<ActionSchema>> {
+    let conn = db.conn();
+    lookup_in(&conn, name)
+}
+
+/// Read-only listing of registered action schemas without creating tables on an
+/// empty DB. Returns `(schemas, truncated)` capped at `limit`.
+pub fn list_schemas_readonly(
+    db: &StateDb,
+    limit: usize,
+) -> anyhow::Result<(Vec<ActionSchema>, bool)> {
+    let conn = db.conn();
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='dynamics_action_schemas')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Ok((Vec::new(), false));
+    }
+    let fetch = (limit.saturating_add(1)) as i64;
+    let mut stmt = conn.prepare(
+        "SELECT schema_json FROM dynamics_action_schemas ORDER BY name LIMIT ?1",
+    )?;
+    let mut rows = stmt.query([fetch])?;
+    let mut out = Vec::new();
+    let mut truncated = false;
+    while let Some(row) = rows.next()? {
+        if out.len() >= limit {
+            truncated = true;
+            break;
+        }
+        let raw: String = row.get(0)?;
+        let schema: ActionSchema = serde_json::from_str(&raw)?;
+        out.push(schema);
+    }
+    Ok((out, truncated))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

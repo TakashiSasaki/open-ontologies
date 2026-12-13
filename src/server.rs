@@ -2672,6 +2672,46 @@ impl OpenOntologiesServer {
         }
     }
 
+    #[tool(name = "onto_action_info", description = "Inspect registered action schemas and their whole-term IRI/literal binding semantics read-only without mutating the database. Optionally filter to a single `action_name`.")]
+    async fn onto_action_info(&self, Parameters(input): Parameters<OntoActionInfoInput>) -> String {
+        const MAX_ACTIONS: usize = 256;
+        let (schemas, truncated) = if let Some(name) = input.action_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            match crate::dynamics::lookup_readonly(&self.db, name) {
+                Ok(Some(schema)) => (vec![schema], false),
+                Ok(None) => {
+                    return Self::err_coded(
+                        "not_found",
+                        format!("Action schema `{name}` is not registered."),
+                    );
+                }
+                Err(e) => return Self::err_json(e),
+            }
+        } else {
+            match crate::dynamics::list_schemas_readonly(&self.db, MAX_ACTIONS) {
+                Ok(v) => v,
+                Err(e) => return Self::err_json(e),
+            }
+        };
+        let entries: Vec<serde_json::Value> = schemas
+            .into_iter()
+            .map(|schema| {
+                serde_json::json!({
+                    "schema": schema,
+                    "native_term_binding": true,
+                    "binding_diagnostic": "Native whole-term IRI/N-Triples literal binding; partial templates require migration. Live mutations enforce native policies and preconditions transactionally.",
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "actions": entries,
+            "count": entries.len(),
+            "truncated": truncated,
+            "read_only_registry_snapshot": true,
+            "live_execution_semantics": "Applicability remains advisory; execution semantics are owned by the native engine. No shared schema rewrite.",
+        })
+        .to_string()
+    }
+
     #[tool(name = "onto_plan_classical", description = "Invoke Fast Downward as a subprocess on a precompiled PDDL domain + problem (#50). Returns the raw sas_plan content plus a parsed `operators` list (operator name + positional PDDL args). The orchestrator maps args back to original IRIs using the schema parameter names (still client-side per LLM-Modulo). If Fast Downward is not on PATH and `fast_downward_bin` is not set, returns a clean `binary_unavailable` error rather than falling back to a silent stub. Pair: `onto_plan_compile_pddl` → `onto_plan_classical` → IRI-bind operators client-side → `onto_plan_validate`.")]
     async fn onto_plan_classical(&self, Parameters(input): Parameters<OntoPlanClassicalInput>) -> String {
         match crate::plan_classical::run_fast_downward(

@@ -16,6 +16,14 @@ pub struct OntoValidateInput {
 }
 
 #[derive(Deserialize, JsonSchema, Default)]
+pub struct OntoActionInfoInput {
+    /// Optional registered action name to inspect. Omit to inspect all
+    /// registered action schemas (capped at 256).
+    #[serde(default)]
+    pub action_name: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
 pub struct OntoDefectsInput {
     /// The most rows of any one kind to list. Default 50. `0` lists every row.
     /// The full count of a kind cut short is reported under `truncated`
