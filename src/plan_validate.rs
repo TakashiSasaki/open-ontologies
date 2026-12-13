@@ -73,7 +73,12 @@ pub struct PlanValidationResult {
     /// Per-step effect tallies (added + removed triples), in order.
     pub per_step_added: Vec<usize>,
     pub per_step_removed: Vec<usize>,
+    /// Validation runs strictly in a forked sandbox; never mutates the store.
+    pub persistent_store_modified: bool,
 }
+
+const MAX_PLAN_STEPS: usize = 256;
+const MAX_GOAL_FACTS: usize = 256;
 
 /// Clone the loaded graph into a fresh sandbox `GraphStore`. The original
 /// `graph` is not mutated.
@@ -111,6 +116,33 @@ pub fn validate_plan(
     steps: &[PlanStep],
     goal_facts: &[(String, String, String)],
 ) -> anyhow::Result<PlanValidationResult> {
+    if steps.len() > MAX_PLAN_STEPS {
+        anyhow::bail!(
+            "plan exceeds maximum step count ({} > {})",
+            steps.len(),
+            MAX_PLAN_STEPS
+        );
+    }
+    if goal_facts.len() > MAX_GOAL_FACTS {
+        anyhow::bail!(
+            "goal_facts exceeds maximum count ({} > {})",
+            goal_facts.len(),
+            MAX_GOAL_FACTS
+        );
+    }
+    // Validate every goal triple upfront before running any SPARQL ASK so
+    // malformed terms, blank nodes, or SPARQL injection payloads fail closed.
+    let mut validated_goals: Vec<(String, String, String)> = Vec::with_capacity(goal_facts.len());
+    for (idx, (s, p, o)) in goal_facts.iter().enumerate() {
+        let vs = crate::rdf_bindings::iri(s)
+            .map_err(|e| anyhow::anyhow!("invalid goal_facts[{idx}] subject: {e}"))?;
+        let vp = crate::rdf_bindings::iri(p)
+            .map_err(|e| anyhow::anyhow!("invalid goal_facts[{idx}] predicate: {e}"))?;
+        let vo = crate::rdf_bindings::term(o)
+            .map_err(|e| anyhow::anyhow!("invalid goal_facts[{idx}] object: {e}"))?;
+        validated_goals.push((vs.to_string(), vp.to_string(), vo.to_string()));
+    }
+
     let sandbox = snapshot_into_sandbox(graph)?;
     let initial_triple_count = sandbox.triple_count();
 
@@ -141,6 +173,7 @@ pub fn validate_plan(
                     unsatisfied_goals: goal_facts.to_vec(),
                     per_step_added,
                     per_step_removed,
+                    persistent_store_modified: false,
                 });
             }
         };
@@ -150,7 +183,7 @@ pub fn validate_plan(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
 
-        if !schema.applicable(&sandbox, &bindings) {
+        if !schema.applicable_checked(&sandbox, &bindings)? {
             return Ok(PlanValidationResult {
                 valid: false,
                 steps_total: steps.len(),
@@ -165,6 +198,7 @@ pub fn validate_plan(
                 unsatisfied_goals: goal_facts.to_vec(),
                 per_step_added,
                 per_step_removed,
+                persistent_store_modified: false,
             });
         }
         let outcome = schema.apply(&sandbox, &scratch_db, &bindings)?;
@@ -172,16 +206,16 @@ pub fn validate_plan(
         per_step_removed.push(outcome.triples_removed);
     }
 
-    // All steps applied. Now check goals.
+    // All steps applied. Now check validated goals.
     let mut unsatisfied: Vec<(String, String, String)> = Vec::new();
-    for (s, p, o) in goal_facts {
-        let q = format!("ASK {{ {} {} {} }}", s, p, o);
+    for ((raw_s, raw_p, raw_o), (vs, vp, vo)) in goal_facts.iter().zip(validated_goals.iter()) {
+        let q = format!("ASK {{ {vs} {vp} {vo} }}");
         let satisfied = match sandbox.sparql_select(&q) {
             Ok(r) => r.contains("\"result\":true"),
             Err(_) => false,
         };
         if !satisfied {
-            unsatisfied.push((s.clone(), p.clone(), o.clone()));
+            unsatisfied.push((raw_s.clone(), raw_p.clone(), raw_o.clone()));
         }
     }
 
@@ -196,6 +230,7 @@ pub fn validate_plan(
         unsatisfied_goals: unsatisfied,
         per_step_added,
         per_step_removed,
+        persistent_store_modified: false,
     })
 }
 

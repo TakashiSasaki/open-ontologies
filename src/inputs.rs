@@ -23,17 +23,35 @@ pub struct OntoDefectsInput {
     #[serde(default)]
     pub limit: Option<usize>,
     /// Optional inline Turtle document to analyze in an isolated request-local
-    /// store without mutating or reading the shared store (max 1 MiB).
+    /// store without mutating or reading the shared store (max 1 MiB). Mutually
+    /// exclusive with `graph_iri`.
     #[serde(default)]
     pub ontology_turtle: Option<String>,
+    /// Optional named graph IRI to snapshot and analyze in isolation instead of
+    /// the whole shared store. Mutually exclusive with `ontology_turtle`.
+    #[serde(default)]
+    pub graph_iri: Option<String>,
+    /// Bounded wall-clock deadline in seconds (1-20, default 15).
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 20))]
+    pub max_seconds: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema, Default)]
 pub struct OntoClassifyElInput {
     /// Optional inline Turtle document to classify in an isolated request-local
-    /// store without mutating or reading the shared store (max 1 MiB).
+    /// store without mutating or reading the shared store (max 1 MiB). Mutually
+    /// exclusive with `graph_iri`.
     #[serde(default)]
     pub ontology_turtle: Option<String>,
+    /// Optional named graph IRI to snapshot and classify in isolation instead of
+    /// the whole shared store. Mutually exclusive with `ontology_turtle`.
+    #[serde(default)]
+    pub graph_iri: Option<String>,
+    /// Bounded wall-clock deadline in seconds (1-20, default 15).
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 20))]
+    pub max_seconds: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]

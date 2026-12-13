@@ -2285,146 +2285,537 @@ impl ShaclValidator {
             };
         }
 
-        // 2. Walk every NodeShape and collect its referenced IRIs (target_class +
-        //    per-property path + optional class constraint + datatype).
-        let shapes = query_solutions(
-            &shapes_store,
-            r#"
-            PREFIX sh: <http://www.w3.org/ns/shacl#>
-            SELECT ?shape ?targetClass WHERE {
-                ?shape a sh:NodeShape ;
-                       sh:targetClass ?targetClass .
-            }
-            "#,
-        )?;
+        // 2. Index every triple in the shapes graph so we cover sh:NodeShape,
+        //    sh:PropertyShape, implicit target/constraint subjects, nested
+        //    shapes (sh:property/sh:node/sh:not/sh:qualifiedValueShape), logical
+        //    lists (sh:and/sh:or/sh:xone), and complex SHACL property paths.
+        const SH: &str = "http://www.w3.org/ns/shacl#";
+        const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+        const RDF_FIRST: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#first";
+        const RDF_REST: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#rest";
+        const RDF_NIL: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>";
+        const MAX_LIST_NODES: usize = 256;
+        const MAX_PATH_DEPTH: usize = 32;
 
-        let mut issues: Vec<serde_json::Value> = Vec::new();
-        let mut shape_reports: Vec<serde_json::Value> = Vec::new();
-
-        for shape in &shapes {
-            let shape_iri = match shape.get("shape") {
-                Some(s) => s.clone(),
-                None => continue,
-            };
-            let Ok(shape_node) = shape_iri.parse::<Term>() else {
-                continue;
-            };
-            let target_class = match shape.get("targetClass") {
-                Some(tc) => strip_angle_brackets(tc),
-                None => continue,
-            };
-
-            let target_class_exists = class_exists(graph, &target_class)?;
-            if !target_class_exists {
-                issues.push(serde_json::json!({
-                    "shape": strip_angle_brackets(&shape_iri),
-                    "kind": "missing_target_class",
-                    "value": target_class,
-                    "message": format!(
-                        "sh:targetClass <{}> is not declared as owl:Class or rdfs:Class in the loaded ontology",
-                        target_class
-                    ),
-                }));
-            }
-
-            let props = query_solutions_bound(
-                &shapes_store,
-                &format!(
-                    r#"
-                    PREFIX sh: <http://www.w3.org/ns/shacl#>
-                    SELECT ?shape ?prop ?path ?class ?datatype WHERE {{
-{}
-                        ?prop sh:path ?path .
-                        OPTIONAL {{ ?prop sh:class ?class }}
-                        OPTIONAL {{ ?prop sh:datatype ?datatype }}
-                    }}
-                    "#,
-                    PROPERTY_SHAPES_OF
-                ),
-                "shape",
-                &shape_node,
-            )?;
-
-            let mut prop_reports: Vec<serde_json::Value> = Vec::new();
-            for prop in &props {
-                let path = match prop.get("path") {
-                    Some(p) => strip_angle_brackets(p),
-                    None => continue,
-                };
-                let path_exists = property_exists(graph, &path)?;
-                if !path_exists {
-                    issues.push(serde_json::json!({
-                        "shape": strip_angle_brackets(&shape_iri),
-                        "kind": "missing_path",
-                        "value": path.clone(),
-                        "message": format!(
-                            "sh:path <{}> is not declared as a property (owl:ObjectProperty, owl:DatatypeProperty, or rdf:Property) in the loaded ontology",
-                            path
-                        ),
-                    }));
-                }
-
-                let class_constraint = prop.get("class").map(|c| strip_angle_brackets(c));
-                let class_exists_value = match &class_constraint {
-                    Some(iri) => {
-                        let exists = class_exists(graph, iri)?;
-                        if !exists {
-                            issues.push(serde_json::json!({
-                                "shape": strip_angle_brackets(&shape_iri),
-                                "kind": "missing_class_constraint",
-                                "value": iri.clone(),
-                                "message": format!(
-                                    "sh:class <{}> is not declared as owl:Class or rdfs:Class in the loaded ontology",
-                                    iri
-                                ),
-                            }));
-                        }
-                        Some(exists)
-                    }
-                    None => None,
-                };
-
-                let datatype = prop.get("datatype").map(|d| strip_angle_brackets(d));
-                let datatype_ok = datatype.as_deref().map(is_recognised_xsd_datatype);
-                if let (Some(dt), Some(false)) = (datatype.as_deref(), datatype_ok) {
-                    let dt_owned: String = dt.to_owned();
-                    issues.push(serde_json::json!({
-                        "shape": strip_angle_brackets(&shape_iri),
-                        "kind": "unrecognised_datatype",
-                        "value": dt_owned,
-                        "message": format!(
-                            "sh:datatype <{}> does not look like an XSD datatype IRI (expected something starting with http://www.w3.org/2001/XMLSchema#)",
-                            dt
-                        ),
-                    }));
-                }
-
-                prop_reports.push(serde_json::json!({
-                    "path": path,
-                    "path_exists": path_exists,
-                    "class_constraint": class_constraint,
-                    "class_constraint_exists": class_exists_value,
-                    "datatype": datatype,
-                    "datatype_recognised": datatype_ok,
-                }));
-            }
-
-            shape_reports.push(serde_json::json!({
-                "shape_iri": strip_angle_brackets(&shape_iri),
-                "target_class": target_class,
-                "target_class_exists": target_class_exists,
-                "property_constraints": prop_reports,
-            }));
+        let mut idx: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeMap<String, Vec<String>>,
+        > = std::collections::BTreeMap::new();
+        for quad in shapes_store.quads_for_pattern(None, None, None, None) {
+            let q = quad?;
+            let s = q.subject.to_string();
+            let p = q.predicate.as_str().to_string();
+            let o = q.object.to_string();
+            idx.entry(s).or_default().entry(p).or_default().push(o);
         }
 
-        // 3. Count and length literals, over every subject in the shapes graph
-        //    rather than only the shapes walked above, because a malformed
-        //    bound on a shape with no sh:targetClass is just as silent. The
-        //    validator skips such a bound and nulls its verdict (#321); this is
-        //    where the author learns which literal and why before running it.
+        let mut issues: Vec<serde_json::Value> = Vec::new();
+        let mut seen_issues: std::collections::HashSet<(String, String, String)> =
+            std::collections::HashSet::new();
+        let mut reference_check_complete = true;
+
+        let mut push_issue = |shape: &str, kind: &str, value: &str, message: String| {
+            let key = (shape.to_string(), kind.to_string(), value.to_string());
+            if seen_issues.insert(key) {
+                issues.push(serde_json::json!({
+                    "shape": shape,
+                    "kind": kind,
+                    "value": value,
+                    "message": message,
+                }));
+            }
+        };
+
+        let sh_pred = |local: &str| format!("{SH}{local}");
+        let sh_iri_term = |local: &str| format!("<{SH}{local}>");
+
+        let shape_trigger_preds: std::collections::HashSet<String> = [
+            "targetClass",
+            "targetNode",
+            "targetSubjectsOf",
+            "targetObjectsOf",
+            "target",
+            "path",
+            "property",
+            "class",
+            "datatype",
+            "node",
+            "not",
+            "and",
+            "or",
+            "xone",
+            "qualifiedValueShape",
+            "minCount",
+            "maxCount",
+            "qualifiedMinCount",
+            "qualifiedMaxCount",
+            "minLength",
+            "maxLength",
+        ]
+        .into_iter()
+        .map(sh_pred)
+        .collect();
+
+        let target_preds: std::collections::HashSet<String> = [
+            "targetClass",
+            "targetNode",
+            "targetSubjectsOf",
+            "targetObjectsOf",
+            "target",
+        ]
+        .into_iter()
+        .map(sh_pred)
+        .collect();
+
+        let nested_preds = [
+            sh_pred("property"),
+            sh_pred("node"),
+            sh_pred("not"),
+            sh_pred("qualifiedValueShape"),
+        ];
+        let list_preds = [sh_pred("and"), sh_pred("or"), sh_pred("xone")];
+
+        // Collect all nodes referenced as nested child shapes so anonymous
+        // inline `sh:property [ ... ]` constraints are still checked for
+        // references/bounds without inflating top-level `shape_count`.
+        let mut nested_children: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for preds in idx.values() {
+            for np in &nested_preds {
+                if let Some(objs) = preds.get(np) {
+                    for o in objs {
+                        if o.starts_with("_:") {
+                            nested_children.insert(o.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut discovered_shapes: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        let mut top_level_shapes: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+
+        for (subj, preds) in &idx {
+            let is_explicit = preds.get(RDF_TYPE).is_some_and(|types| {
+                types
+                    .iter()
+                    .any(|t| t == &sh_iri_term("NodeShape") || t == &sh_iri_term("PropertyShape"))
+            });
+            let has_target = preds.keys().any(|p| target_preds.contains(p));
+            let has_trigger = preds.keys().any(|p| shape_trigger_preds.contains(p));
+            if is_explicit || has_target || has_trigger {
+                if discovered_shapes.insert(subj.clone()) {
+                    queue.push_back(subj.clone());
+                }
+                if is_explicit || has_target || !nested_children.contains(subj) {
+                    top_level_shapes.insert(subj.clone());
+                }
+            }
+        }
+
+        while let Some(subj) = queue.pop_front() {
+            let Some(preds) = idx.get(&subj) else {
+                continue;
+            };
+            for np in &nested_preds {
+                if let Some(objs) = preds.get(np) {
+                    for o in objs {
+                        if (o.starts_with('<') || o.starts_with("_:"))
+                            && discovered_shapes.insert(o.clone())
+                        {
+                            queue.push_back(o.clone());
+                        }
+                    }
+                }
+            }
+            for lp in &list_preds {
+                if let Some(heads) = preds.get(lp) {
+                    for head in heads {
+                        let mut cur = head.clone();
+                        let mut visited_list = std::collections::HashSet::new();
+                        let mut steps = 0usize;
+                        while cur != RDF_NIL {
+                            if steps >= MAX_LIST_NODES || !visited_list.insert(cur.clone()) {
+                                reference_check_complete = false;
+                                push_issue(
+                                    &strip_angle_brackets(&subj),
+                                    "incomplete_reference_check",
+                                    &strip_angle_brackets(&cur),
+                                    format!(
+                                        "Logical shape list under <{lp}> exceeded {MAX_LIST_NODES} nodes or contains a cycle"
+                                    ),
+                                );
+                                break;
+                            }
+                            steps += 1;
+                            let Some(node_preds) = idx.get(&cur) else {
+                                reference_check_complete = false;
+                                push_issue(
+                                    &strip_angle_brackets(&subj),
+                                    "incomplete_reference_check",
+                                    &strip_angle_brackets(&cur),
+                                    format!("Malformed RDF list node under <{lp}>"),
+                                );
+                                break;
+                            };
+                            let firsts = node_preds.get(RDF_FIRST).map(|v| v.as_slice()).unwrap_or(&[]);
+                            let rests = node_preds.get(RDF_REST).map(|v| v.as_slice()).unwrap_or(&[]);
+                            if firsts.len() != 1 || rests.len() != 1 {
+                                reference_check_complete = false;
+                                push_issue(
+                                    &strip_angle_brackets(&subj),
+                                    "incomplete_reference_check",
+                                    &strip_angle_brackets(&cur),
+                                    format!("Malformed RDF list node under <{lp}>"),
+                                );
+                                break;
+                            }
+                            let item = &firsts[0];
+                            if (item.starts_with('<') || item.starts_with("_:"))
+                                && discovered_shapes.insert(item.clone())
+                            {
+                                queue.push_back(item.clone());
+                            }
+                            cur = rests[0].clone();
+                        }
+                    }
+                }
+            }
+        }
+
+        // Helper to walk SHACL property paths (named predicates, inverse,
+        // zeroOrMore, oneOrMore, zeroOrOne, alternativePath, and sequence lists).
+        fn walk_path_node(
+            graph: &Arc<GraphStore>,
+            idx: &std::collections::BTreeMap<
+                String,
+                std::collections::BTreeMap<String, Vec<String>>,
+            >,
+            shape_bare: &str,
+            node: &str,
+            visited: &mut std::collections::HashSet<String>,
+            depth: usize,
+            reference_check_complete: &mut bool,
+            push_issue: &mut impl FnMut(&str, &str, &str, String),
+        ) -> anyhow::Result<()> {
+            if depth > MAX_PATH_DEPTH {
+                *reference_check_complete = false;
+                push_issue(
+                    shape_bare,
+                    "incomplete_reference_check",
+                    &strip_angle_brackets(node),
+                    format!("SHACL property path exceeded maximum nesting depth ({MAX_PATH_DEPTH})"),
+                );
+                return Ok(());
+            }
+            if node.starts_with('<') && node.ends_with('>') {
+                let iri = strip_angle_brackets(node);
+                if !property_exists(graph, &iri)? {
+                    push_issue(
+                        shape_bare,
+                        "missing_path",
+                        &iri,
+                        format!(
+                            "sh:path <{iri}> is not declared as a property (owl:ObjectProperty, owl:DatatypeProperty, or rdf:Property) in the loaded ontology"
+                        ),
+                    );
+                }
+                return Ok(());
+            }
+            if !node.starts_with("_:") {
+                *reference_check_complete = false;
+                push_issue(
+                    shape_bare,
+                    "incomplete_reference_check",
+                    node,
+                    "Unrecognised SHACL path term".to_string(),
+                );
+                return Ok(());
+            }
+            if !visited.insert(node.to_string()) {
+                *reference_check_complete = false;
+                push_issue(
+                    shape_bare,
+                    "incomplete_reference_check",
+                    node,
+                    "Cycle detected in SHACL property path".to_string(),
+                );
+                return Ok(());
+            }
+            let Some(ps) = idx.get(node) else {
+                *reference_check_complete = false;
+                push_issue(
+                    shape_bare,
+                    "incomplete_reference_check",
+                    node,
+                    "Unrecognised SHACL path node".to_string(),
+                );
+                visited.remove(node);
+                return Ok(());
+            };
+            let mut recognized = 0usize;
+            for local in [
+                "inversePath",
+                "zeroOrMorePath",
+                "oneOrMorePath",
+                "zeroOrOnePath",
+                "alternativePath",
+            ] {
+                let pred = format!("{SH}{local}");
+                if let Some(vals) = ps.get(&pred) {
+                    for v in vals {
+                        recognized += 1;
+                        walk_path_node(
+                            graph,
+                            idx,
+                            shape_bare,
+                            v,
+                            visited,
+                            depth + 1,
+                            reference_check_complete,
+                            push_issue,
+                        )?;
+                    }
+                }
+            }
+            if let Some(firsts) = ps.get(RDF_FIRST) {
+                recognized += 1;
+                let rests = ps.get(RDF_REST).map(|v| v.as_slice()).unwrap_or(&[]);
+                if firsts.len() != 1 || rests.len() != 1 {
+                    *reference_check_complete = false;
+                    push_issue(
+                        shape_bare,
+                        "incomplete_reference_check",
+                        node,
+                        "Malformed SHACL path list".to_string(),
+                    );
+                } else {
+                    walk_path_node(
+                        graph,
+                        idx,
+                        shape_bare,
+                        &firsts[0],
+                        visited,
+                        depth + 1,
+                        reference_check_complete,
+                        push_issue,
+                    )?;
+                    if rests[0] != RDF_NIL {
+                        walk_path_node(
+                            graph,
+                            idx,
+                            shape_bare,
+                            &rests[0],
+                            visited,
+                            depth + 1,
+                            reference_check_complete,
+                            push_issue,
+                        )?;
+                    }
+                }
+            }
+            if recognized == 0 {
+                *reference_check_complete = false;
+                push_issue(
+                    shape_bare,
+                    "incomplete_reference_check",
+                    node,
+                    "Unrecognised SHACL path node".to_string(),
+                );
+            }
+            visited.remove(node);
+            Ok(())
+        }
+
+        // Check all referenced IRIs across every subject in the shapes graph.
+        let p_target_class = sh_pred("targetClass");
+        let p_class = sh_pred("class");
+        let p_path = sh_pred("path");
+        let p_target_subj = sh_pred("targetSubjectsOf");
+        let p_target_obj = sh_pred("targetObjectsOf");
+        let p_datatype = sh_pred("datatype");
+        let p_target = sh_pred("target");
+
+        for (subj, preds) in &idx {
+            let shape_bare = strip_angle_brackets(subj);
+            if let Some(tcs) = preds.get(&p_target_class) {
+                for tc in tcs {
+                    if tc.starts_with('<') && tc.ends_with('>') {
+                        let iri = strip_angle_brackets(tc);
+                        if !class_exists(graph, &iri)? {
+                            push_issue(
+                                &shape_bare,
+                                "missing_target_class",
+                                &iri,
+                                format!(
+                                    "sh:targetClass <{iri}> is not declared as owl:Class or rdfs:Class in the loaded ontology"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(cls) = preds.get(&p_class) {
+                for c in cls {
+                    if c.starts_with('<') && c.ends_with('>') {
+                        let iri = strip_angle_brackets(c);
+                        if !class_exists(graph, &iri)? {
+                            push_issue(
+                                &shape_bare,
+                                "missing_class_constraint",
+                                &iri,
+                                format!(
+                                    "sh:class <{iri}> is not declared as owl:Class or rdfs:Class in the loaded ontology"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(paths) = preds.get(&p_path) {
+                for p in paths {
+                    let mut visited = std::collections::HashSet::new();
+                    walk_path_node(
+                        graph,
+                        &idx,
+                        &shape_bare,
+                        p,
+                        &mut visited,
+                        0,
+                        &mut reference_check_complete,
+                        &mut push_issue,
+                    )?;
+                }
+            }
+            for tp in [&p_target_subj, &p_target_obj] {
+                if let Some(vals) = preds.get(tp) {
+                    for v in vals {
+                        if v.starts_with('<') && v.ends_with('>') {
+                            let iri = strip_angle_brackets(v);
+                            if !property_exists(graph, &iri)? {
+                                push_issue(
+                                    &shape_bare,
+                                    "missing_target_property",
+                                    &iri,
+                                    format!(
+                                        "SHACL target property <{iri}> is not declared as a property in the loaded ontology"
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(dts) = preds.get(&p_datatype) {
+                for d in dts {
+                    let iri = strip_angle_brackets(d);
+                    if !is_recognised_xsd_datatype(&iri) {
+                        push_issue(
+                            &shape_bare,
+                            "unrecognised_datatype",
+                            &iri,
+                            format!(
+                                "sh:datatype <{iri}> does not look like an XSD datatype IRI (expected something starting with http://www.w3.org/2001/XMLSchema#)"
+                            ),
+                        );
+                    }
+                }
+            }
+            if preds.contains_key(&p_target) {
+                reference_check_complete = false;
+                push_issue(
+                    &shape_bare,
+                    "incomplete_reference_check",
+                    "sh:target",
+                    "Custom sh:target declarations are not evaluated by this reference preflight"
+                        .to_string(),
+                );
+            }
+        }
+
+        // Build per-shape summary reports (preserving target_class +
+        // property_constraints fields for NodeShapes with sh:targetClass).
+        let mut shape_reports: Vec<serde_json::Value> = Vec::new();
+        for shape_term in &top_level_shapes {
+            let shape_bare = strip_angle_brackets(shape_term);
+            let preds = idx.get(shape_term);
+            let mut targets = serde_json::Map::new();
+            for local in ["targetClass", "targetNode", "targetSubjectsOf", "targetObjectsOf"] {
+                if let Some(vals) = preds.and_then(|p| p.get(&sh_pred(local))) {
+                    if !vals.is_empty() {
+                        targets.insert(local.to_string(), serde_json::json!(vals));
+                    }
+                }
+            }
+            let mut report = serde_json::Map::new();
+            report.insert("shape_iri".into(), serde_json::json!(shape_bare));
+            report.insert("targets".into(), serde_json::Value::Object(targets));
+
+            if let Some(tc_term) = preds
+                .and_then(|p| p.get(&p_target_class))
+                .and_then(|v| v.first())
+            {
+                let tc_bare = strip_angle_brackets(tc_term);
+                let tc_exists = class_exists(graph, &tc_bare)?;
+                report.insert("target_class".into(), serde_json::json!(tc_bare));
+                report.insert("target_class_exists".into(), serde_json::json!(tc_exists));
+                if let Ok(shape_node) = shape_term.parse::<Term>() {
+                    let props = query_solutions_bound(
+                        &shapes_store,
+                        &format!(
+                            r#"
+                            PREFIX sh: <http://www.w3.org/ns/shacl#>
+                            SELECT ?shape ?prop ?path ?class ?datatype WHERE {{
+{}
+                                ?prop sh:path ?path .
+                                OPTIONAL {{ ?prop sh:class ?class }}
+                                OPTIONAL {{ ?prop sh:datatype ?datatype }}
+                            }}
+                            "#,
+                            PROPERTY_SHAPES_OF
+                        ),
+                        "shape",
+                        &shape_node,
+                    )?;
+                    let mut prop_reports = Vec::new();
+                    for prop in &props {
+                        let Some(path_raw) = prop.get("path") else {
+                            continue;
+                        };
+                        let path = strip_angle_brackets(path_raw);
+                        let path_exists = property_exists(graph, &path)?;
+                        let class_constraint = prop.get("class").map(|c| strip_angle_brackets(c));
+                        let class_exists_value = match &class_constraint {
+                            Some(iri) => Some(class_exists(graph, iri)?),
+                            None => None,
+                        };
+                        let datatype = prop.get("datatype").map(|d| strip_angle_brackets(d));
+                        let datatype_ok = datatype.as_deref().map(is_recognised_xsd_datatype);
+                        prop_reports.push(serde_json::json!({
+                            "path": path,
+                            "path_exists": path_exists,
+                            "class_constraint": class_constraint,
+                            "class_constraint_exists": class_exists_value,
+                            "datatype": datatype,
+                            "datatype_recognised": datatype_ok,
+                        }));
+                    }
+                    report.insert(
+                        "property_constraints".into(),
+                        serde_json::json!(prop_reports),
+                    );
+                }
+            }
+            shape_reports.push(serde_json::Value::Object(report));
+        }
+
+        // 3. Count and length literals, over every subject in the shapes graph.
         issues.extend(ill_formed_bounds(&shapes_store)?);
 
-        let ok = issues.is_empty();
+        let ok = issues.is_empty() && reference_check_complete;
         Ok(serde_json::json!({
             "ok": ok,
             "parses": true,
@@ -2432,6 +2823,8 @@ impl ShaclValidator {
             "issue_count": issues.len(),
             "issues": issues,
             "shapes": shape_reports,
+            "reference_check_complete": reference_check_complete,
+            "check_scope": "shapes_references_and_bounds",
         })
         .to_string())
     }

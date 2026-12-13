@@ -815,20 +815,52 @@ impl OpenOntologiesServer {
 
     #[tool(name = "onto_defects", description = "Check the ONTOLOGY itself, before any data is judged against it. Reports eight kinds of self-contradicting or self-defeating declaration: transitive_and_functional, symmetric_and_asymmetric, subclass_cycle, sub_property_cycle, disjoint_with_ancestor, inherited_disjoint, self_inverse, inverse_not_mutual. The two disjointness kinds read disjointness stated by owl:disjointWith, owl:AllDisjointClasses and owl:disjointUnionOf. This is a different question from onto_dl_check: a transitive functional property is satisfiable and is still a trap, because the pair manufactures contradictions as soon as instances arrive. Run it after onto_load and before trusting any fact-level result, and on every marketplace pack before adopting it. `defect_count` counts FINDINGS, one per row, and a class under two disjoint pairs is two findings; `affected_classes` and `affected_properties` count the distinct subjects, which is the number to compare with a reasoner's unsatisfiable classes, and `kind_counts` gives both per kind. Each kind is listed at most `limit` times (default 50, 0 lists all); the full total of a kind cut short is reported under `truncated`.")]
     pub async fn onto_defects(&self, Parameters(input): Parameters<OntoDefectsInput>) -> String {
+        use crate::analysis_worker::{
+            AnalysisError, AnalysisOp, run_bounded_analysis, snapshot_inline_turtle,
+            snapshot_named_graph, snapshot_shared_store, validate_max_seconds,
+        };
         let limit = input.limit.unwrap_or(crate::defects::Defects::MAX_PER_KIND);
-        if let Some(turtle) = input.ontology_turtle.as_deref() {
-            let (_permit, graph) = match self.build_private_graph(turtle).await {
+        let max_seconds = match validate_max_seconds(input.max_seconds) {
+            Ok(s) => s,
+            Err(e) => return e.to_error_json(),
+        };
+        let inline = input.ontology_turtle.as_deref().filter(|s| !s.trim().is_empty());
+        let graph_iri = input.graph_iri.as_deref().filter(|s| !s.trim().is_empty());
+        if inline.is_some() && graph_iri.is_some() {
+            return AnalysisError::InvalidArguments(
+                "Supply at most one of ontology_turtle or graph_iri.".to_string(),
+            )
+            .to_error_json();
+        }
+        let _permit = match self.acquire_private_slot().await {
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let (nt_payload, scope) = if let Some(turtle) = inline {
+            match snapshot_inline_turtle(turtle, 1024 * 1024) {
                 Ok(v) => v,
-                Err(e) => return e,
-            };
-            let out = crate::defects::Defects::check_with_limit(&graph, limit)
-                .unwrap_or_else(Self::err_json);
-            return Self::stamp_request_scope(out);
-        }
-        if let Err(e) = self.registry.ensure_loaded() {
-            return Self::err_json(format!("ensure_loaded: {e}"));
-        }
-        crate::defects::Defects::check_with_limit(&self.graph, limit).unwrap_or_else(Self::err_json)
+                Err(e) => return e.to_error_json(),
+            }
+        } else if let Some(iri) = graph_iri {
+            if let Err(e) = self.registry.ensure_loaded() {
+                return Self::err_json(format!("ensure_loaded: {e}"));
+            }
+            match snapshot_named_graph(&self.graph, iri) {
+                Ok(v) => v,
+                Err(e) => return e.to_error_json(),
+            }
+        } else {
+            if let Err(e) = self.registry.ensure_loaded() {
+                return Self::err_json(format!("ensure_loaded: {e}"));
+            }
+            match snapshot_shared_store(&self.graph) {
+                Ok(v) => v,
+                Err(e) => return e.to_error_json(),
+            }
+        };
+        run_bounded_analysis(AnalysisOp::Defects { limit }, nt_payload, scope, max_seconds, true)
+            .await
+            .unwrap_or_else(|e| e.to_error_json())
     }
 
     #[tool(name = "onto_compile_exceptions", description = "Compile EXPLICIT exceptions to a disjointness into ordinary disjointness axioms, in the loaded store, IN PLACE. An exception is declared on the reified axiom: `[] a owl:Axiom ; owl:annotatedSource X ; owl:annotatedProperty owl:disjointWith ; owl:annotatedTarget Y ; exc:exceptFor E1, E2`, with exc: = https://open-ontologies.org/exceptions#, whichever direction the disjointness triple is written in. This is NOT defeasible reasoning, and nothing here reads the annotation except this tool and onto_defects: the compile rewrites the axiom so that every reasoner, SHACL and the Lean certificates read one classical ontology and cannot disagree. The reading, over the ASSERTED hierarchy of named classes (subClassOf, named equivalentClass, named intersectionOf conjuncts): with C the exceptions and every class below one, a class a under X and a class b under Y stay compatible exactly when some member of C is told-below both, and are disjoint otherwise. Written out: Z is C and every ancestor of a member of C (so X and Y themselves); `X owl:disjointWith Y` is removed; `S owl:disjointWith Y` is emitted for each S under X not in Z and `T owl:disjointWith X` for each T under Y not in Z; and for a in Z under X and b in Z under Y, `a owl:disjointWith b` is emitted when no member of C is below both, most general pairs only. A class under both X and Y that is not an exception stays unsatisfiable and is listed in `still_under_both`. An exception not under both X and Y is REJECTED by name (`exception_not_under_both`) and not used; with none honoured the axiom is left as written. THE COST IS REPORTED: two compatible classes are compatible for every individual, so one typed only as X and Y with nothing more specific is no longer a contradiction; `exempted_classes` are the members of Z under X or Y, and `exempted_beyond_the_exceptions` names the ones that are not exceptions or below one. The axiom becomes a record (`X exc:compiledDisjointWith Y`, an annotation property, with the reification pointing at it) so no consumer can rebuild the removed disjointness from a dangling reification, and a second run reads the record and adds pairs for classes filed under X or Y since; a re-run never retracts a pair, and a run over an unchanged store changes nothing (`changed: false`). Run onto_defects before (it marks the rows of declared exceptions `declared_exception: true`) and after. The CLI equivalent is `compile-exceptions FILE --out COMPILED`. See docs/decisions/0019.")]
@@ -1958,6 +1990,12 @@ impl OpenOntologiesServer {
                 Err(e) => return Self::err_json(format!("Cannot read shapes file: {}", e)),
             }
         };
+        if shapes.len() > 1024 * 1024 {
+            return Self::err_coded(
+                "inline_input_too_large",
+                "SHACL shapes exceed 1048576 bytes.",
+            );
+        }
         ShaclValidator::check_shapes(&self.graph, &shapes)
             .unwrap_or_else(Self::err_json)
     }
@@ -2062,24 +2100,51 @@ impl OpenOntologiesServer {
 
     #[tool(name = "onto_classify_el", description = "Classify the loaded ontology by OWL 2 EL completion (#30, #324): conjunction and existentials on both sides, domains, ranges, disjointness, role hierarchy, transitive roles. Returns every derived subsumption between named classes (`owl:Thing` and `X ⊑ X` left out, unsatisfiable classes listed separately), no row cap. `complete: true` only when the input is inside EL and nothing was set aside; otherwise `complete: false`, `incompleteness` names each cause, and the OWL-RL-ext rules are unioned in (sound, not complete). For a complete classification outside EL, use `onto_reason` with `owl-dl`.")]
     async fn onto_classify_el(&self, Parameters(input): Parameters<OntoClassifyElInput>) -> String {
-        let (_permit, graph, scoped) = if let Some(turtle) = input.ontology_turtle.as_deref() {
-            match self.build_private_graph(turtle).await {
-                Ok((p, g)) => (Some(p), g, true),
-                Err(e) => return e,
+        use crate::analysis_worker::{
+            AnalysisError, AnalysisOp, run_bounded_analysis, snapshot_inline_turtle,
+            snapshot_named_graph, snapshot_shared_store, validate_max_seconds,
+        };
+        let max_seconds = match validate_max_seconds(input.max_seconds) {
+            Ok(s) => s,
+            Err(e) => return e.to_error_json(),
+        };
+        let inline = input.ontology_turtle.as_deref().filter(|s| !s.trim().is_empty());
+        let graph_iri = input.graph_iri.as_deref().filter(|s| !s.trim().is_empty());
+        if inline.is_some() && graph_iri.is_some() {
+            return AnalysisError::InvalidArguments(
+                "Supply at most one of ontology_turtle or graph_iri.".to_string(),
+            )
+            .to_error_json();
+        }
+        let _permit = match self.acquire_private_slot().await {
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let (nt_payload, scope) = if let Some(turtle) = inline {
+            match snapshot_inline_turtle(turtle, 1024 * 1024) {
+                Ok(v) => v,
+                Err(e) => return e.to_error_json(),
+            }
+        } else if let Some(iri) = graph_iri {
+            if let Err(e) = self.registry.ensure_loaded() {
+                return Self::err_json(format!("ensure_loaded: {e}"));
+            }
+            match snapshot_named_graph(&self.graph, iri) {
+                Ok(v) => v,
+                Err(e) => return e.to_error_json(),
             }
         } else {
-            (None, self.graph.clone(), false)
+            if let Err(e) = self.registry.ensure_loaded() {
+                return Self::err_json(format!("ensure_loaded: {e}"));
+            }
+            match snapshot_shared_store(&self.graph) {
+                Ok(v) => v,
+                Err(e) => return e.to_error_json(),
+            }
         };
-        let out = match crate::classify_el::classify(&graph) {
-            Ok(r) => serde_json::to_string(&r)
-                .unwrap_or_else(|e| Self::err_json(format!("serialization: {}", e))),
-            Err(e) => Self::err_json(e),
-        };
-        if scoped {
-            Self::stamp_request_scope(out)
-        } else {
-            out
-        }
+        run_bounded_analysis(AnalysisOp::ClassifyEl, nt_payload, scope, max_seconds, false)
+            .await
+            .unwrap_or_else(|e| e.to_error_json())
     }
 
     #[tool(name = "onto_eval_alignment", description = "OAEI-style P/R/F1 scoring (#31). Both inputs are JSON arrays of {source, target, relation}; entries match on exact triple equality. Returns precision, recall, F1, TP/FP/FN counts.")]
@@ -2629,9 +2694,19 @@ impl OpenOntologiesServer {
                 bindings: s.bindings,
             })
             .collect();
-        let goal_facts: Vec<(String, String, String)> = input.goal_facts.into_iter()
-            .filter_map(|t| if t.len() == 3 { Some((t[0].clone(), t[1].clone(), t[2].clone())) } else { None })
-            .collect();
+        let mut goal_facts: Vec<(String, String, String)> = Vec::with_capacity(input.goal_facts.len());
+        for (idx, tuple) in input.goal_facts.into_iter().enumerate() {
+            if tuple.len() != 3 {
+                return Self::err_coded(
+                    "invalid_arguments",
+                    format!(
+                        "goal_facts[{idx}] must be a 3-element [subject, predicate, object] tuple, got {} element(s).",
+                        tuple.len()
+                    ),
+                );
+            }
+            goal_facts.push((tuple[0].clone(), tuple[1].clone(), tuple[2].clone()));
+        }
         match crate::plan_validate::validate_plan(&self.db, &self.graph, &steps, &goal_facts) {
             Ok(result) => serde_json::to_string(&result)
                 .unwrap_or_else(|e| Self::err_json(format!("serialization: {}", e))),
@@ -3614,34 +3689,222 @@ impl OpenOntologiesServer {
             Ok(c) => c,
             Err(e) => return Self::err_json(e),
         };
-        let opts = crate::align::AlignOptions {
+        let dry_opts = crate::align::AlignOptions {
             high_threshold: high,
             low_threshold: low,
-            dry_run,
+            dry_run: true,
             fusion: fusion.to_string(),
             scoring,
             cardinality,
         };
 
-        match engine.align_with_options(&source, target.as_deref(), &opts) {
-            Ok(result) => {
-                self.lineage().record(
-                    &self.session_id,
-                    "AL",
-                    "align",
-                    &format!(
-                        "high={},low={},fusion={},scoring={},cardinality={}",
-                        high,
-                        low,
-                        fusion,
-                        scoring.as_str(),
-                        cardinality.as_str()
+        let raw_result = match engine.align_with_options(&source, target.as_deref(), &dry_opts) {
+            Ok(result) => result,
+            Err(e) => return Self::err_json(e),
+        };
+
+        let mut payload: serde_json::Value = match serde_json::from_str(&raw_result) {
+            Ok(v) => v,
+            Err(e) => return Self::err_json(format!("alignment response decode failed: {e}")),
+        };
+
+        const KNOWN_SIGNALS: &[&str] = &[
+            "label",
+            "property",
+            "parent",
+            "instance",
+            "restriction",
+            "neighborhood",
+            "embedding",
+        ];
+        let resolve_predicate = |rel: &str| -> Option<&'static str> {
+            match rel.trim() {
+                "owl:equivalentClass" | "http://www.w3.org/2002/07/owl#equivalentClass" => {
+                    Some("http://www.w3.org/2002/07/owl#equivalentClass")
+                }
+                "skos:exactMatch" | "http://www.w3.org/2004/02/skos/core#exactMatch" => {
+                    Some("http://www.w3.org/2004/02/skos/core#exactMatch")
+                }
+                "rdfs:subClassOf" | "http://www.w3.org/2000/01/rdf-schema#subClassOf" => {
+                    Some("http://www.w3.org/2000/01/rdf-schema#subClassOf")
+                }
+                _ => None,
+            }
+        };
+
+        let mut eligible_indices: Vec<usize> = Vec::new();
+        let mut pub_triples: Vec<(String, &'static str, String)> = Vec::new();
+
+        if let Some(cands) = payload.get_mut("candidates").and_then(|v| v.as_array_mut()) {
+            for (idx, cand) in cands.iter_mut().enumerate() {
+                let Some(obj) = cand.as_object_mut() else {
+                    continue;
+                };
+                if obj.get("requires_review").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    obj.insert("applied".into(), serde_json::json!(false));
+                    continue;
+                }
+                let mut reasons: Vec<&'static str> = Vec::new();
+                if obj.get("ambiguous").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    reasons.push("ambiguous_candidate");
+                }
+                let coverage = obj.get("evidence_coverage").and_then(|v| v.as_f64());
+                if !coverage.is_some_and(|c| c.is_finite() && (0.4..=1.0).contains(&c)) {
+                    reasons.push("low_evidence_coverage");
+                }
+                let distinct_signals: std::collections::HashSet<&str> = obj
+                    .get("informative_signals")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|s| s.as_str())
+                            .filter(|s| KNOWN_SIGNALS.contains(s))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if distinct_signals.len() < 2 {
+                    reasons.push("insufficient_informative_signals");
+                }
+                let src_iri = obj
+                    .get("source_iri")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| crate::rdf_bindings::iri(s).ok());
+                let tgt_iri = obj
+                    .get("target_iri")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| crate::rdf_bindings::iri(s).ok());
+                let pred_iri = obj
+                    .get("relation")
+                    .and_then(|v| v.as_str())
+                    .and_then(resolve_predicate);
+                if src_iri.is_none() || tgt_iri.is_none() || pred_iri.is_none() {
+                    reasons.push("invalid_alignment_triple");
+                }
+
+                if reasons.is_empty() {
+                    obj.insert("applied".into(), serde_json::json!(false));
+                    eligible_indices.push(idx);
+                    pub_triples.push((
+                        src_iri.unwrap().to_string(),
+                        pred_iri.unwrap(),
+                        tgt_iri.unwrap().to_string(),
+                    ));
+                } else {
+                    obj.insert("requires_review".into(), serde_json::json!(true));
+                    obj.insert("applied".into(), serde_json::json!(false));
+                    obj.insert("adapter_review_reasons".into(), serde_json::json!(reasons));
+                    obj.insert(
+                        "review_context_note".into(),
+                        serde_json::json!(
+                            "Demoted from auto-apply by evidence policy; inspect signals and call onto_align_feedback."
+                        ),
+                    );
+                }
+            }
+        }
+
+        let mut applied_count = 0usize;
+        if !dry_run && !pub_triples.is_empty() {
+            let mut nt = String::new();
+            for (s, p, o) in &pub_triples {
+                nt.push_str(s);
+                nt.push_str(" <");
+                nt.push_str(p);
+                nt.push_str("> ");
+                nt.push_str(o);
+                nt.push_str(" .\n");
+            }
+            if nt.len() > 1024 * 1024 {
+                return Self::err_coded(
+                    "alignment_publication_too_large",
+                    format!(
+                        "Auto-apply alignment publication ({} bytes) exceeds 1048576 bytes.",
+                        nt.len(),
                     ),
                 );
-                result
             }
-            Err(e) => Self::err_json(e),
+            if let Err(e) = self.graph.load_turtle(&nt, None) {
+                return Self::err_json(format!("alignment publication failed: {e}"));
+            }
+            applied_count = pub_triples.len();
+            if let Some(cands) = payload.get_mut("candidates").and_then(|v| v.as_array_mut()) {
+                for &idx in &eligible_indices {
+                    if let Some(obj) = cands.get_mut(idx).and_then(|v| v.as_object_mut()) {
+                        obj.insert("applied".into(), serde_json::json!(true));
+                    }
+                }
+            }
         }
+
+        if let Some(obj) = payload.as_object_mut() {
+            let cands = obj
+                .get("candidates")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let auto_candidates: Vec<serde_json::Value> = cands
+                .iter()
+                .filter(|c| !c["requires_review"].as_bool().unwrap_or(false))
+                .cloned()
+                .collect();
+            let borderline: Vec<serde_json::Value> = cands
+                .iter()
+                .filter(|c| c["requires_review"].as_bool().unwrap_or(false))
+                .cloned()
+                .collect();
+            let auto_applied: Vec<serde_json::Value> = if dry_run {
+                Vec::new()
+            } else {
+                auto_candidates.clone()
+            };
+            let borderline_count = borderline.len();
+            let summary = if borderline_count > 0 {
+                format!(
+                    "Found {} auto-apply candidate(s) ({} applied) and {} borderline pair(s) needing review. \
+                     Inspect the signals/context and call `onto_align_feedback` with accepted=true|false.",
+                    auto_candidates.len(),
+                    applied_count,
+                    borderline_count
+                )
+            } else {
+                String::new()
+            };
+            obj.insert("auto_apply_candidates".into(), serde_json::json!(auto_candidates));
+            obj.insert("auto_applied".into(), serde_json::json!(auto_applied));
+            obj.insert("applied_count".into(), serde_json::json!(applied_count));
+            obj.insert("borderline".into(), serde_json::json!(borderline));
+            obj.insert("borderline_count".into(), serde_json::json!(borderline_count));
+            obj.insert("dry_run".into(), serde_json::json!(dry_run));
+            obj.insert("summary_for_review".into(), serde_json::json!(summary));
+            obj.insert(
+                "evidence_policy".into(),
+                serde_json::json!({
+                    "min_informative_signals": 2,
+                    "min_evidence_coverage": 0.4,
+                }),
+            );
+            obj.insert(
+                "confidence_semantics".into(),
+                serde_json::json!("evidence_gated_weighted_mean"),
+            );
+        }
+
+        self.lineage().record(
+            &self.session_id,
+            "AL",
+            "align",
+            &format!(
+                "high={},low={},fusion={},scoring={},cardinality={},dry_run={},applied={}",
+                high,
+                low,
+                fusion,
+                scoring.as_str(),
+                cardinality.as_str(),
+                dry_run,
+                applied_count
+            ),
+        );
+        payload.to_string()
     }
 
     #[tool(name = "onto_align_feedback", description = "Accept or reject an alignment candidate to improve future confidence scoring. Stores feedback in align_feedback table for self-calibrating weights.")]

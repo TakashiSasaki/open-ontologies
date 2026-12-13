@@ -6,6 +6,7 @@ pub const BUILD_VERSION: &str = env!("OPEN_ONTOLOGIES_BUILD_VERSION");
 
 pub mod align;
 pub mod align_fuzzy;
+pub mod analysis_worker;
 pub mod batch;
 pub mod connect;
 pub mod daemon;

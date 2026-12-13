@@ -2202,10 +2202,15 @@ fn main() -> anyhow::Result<()> {
         .stack_size(8 * 1024 * 1024)
         .spawn(|| {
             let mut args = std::env::args_os().skip(1);
-            if args.next().is_some_and(|arg| arg == open_ontologies::coevolve::WORKER_ARG)
-                && args.next().is_none()
-            {
-                return open_ontologies::coevolve::run_worker_stdio();
+            if let Some(first) = args.next() {
+                if args.next().is_none() {
+                    if first == open_ontologies::coevolve::WORKER_ARG {
+                        return open_ontologies::coevolve::run_worker_stdio();
+                    }
+                    if first == open_ontologies::analysis_worker::WORKER_ARG {
+                        return open_ontologies::analysis_worker::run_worker_stdio();
+                    }
+                }
             }
             async_main()
         })?
