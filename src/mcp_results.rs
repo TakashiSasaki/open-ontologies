@@ -385,21 +385,36 @@ fn enrich_error_payload(tool_name: &str, p: &mut Map<String, Value>) -> bool {
         changed = true;
     }
 
-    if let Some(code) = p
+    let resolved_code = p
         .get("error_code")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        && !p.contains_key("application_error")
-    {
-        p.insert(
-            "application_error".into(),
-            json!({
-                "code": code,
-                "source": "open_ontologies",
-            }),
-        );
-        changed = true;
+        .or_else(|| {
+            p.get("code")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_string);
+
+    if let Some(code) = resolved_code {
+        if !p
+            .get("error_code")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+        {
+            p.insert("error_code".into(), json!(code));
+            changed = true;
+        }
+        if !p.contains_key("application_error") {
+            p.insert(
+                "application_error".into(),
+                json!({
+                    "code": code,
+                    "source": "open_ontologies",
+                }),
+            );
+            changed = true;
+        }
     }
 
     changed

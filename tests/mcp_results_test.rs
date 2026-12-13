@@ -318,3 +318,31 @@ async fn server_call_tool_decorates_temporal_and_repo_errors() {
         "repository_not_configured"
     );
 }
+
+#[test]
+fn top_level_code_is_projected_to_error_code_and_application_error() {
+    let mut res = make_result(
+        json!({
+            "error": "Loaded store exceeds 10000 triples.",
+            "code": "analysis_scope_required",
+            "complete": false,
+            "analysis_complete": false,
+        })
+        .to_string(),
+        None,
+    );
+    let summary = decorate_tool_result("onto_defects", None, &mut res, None);
+    assert!(summary.is_error);
+    assert_eq!(res.is_error, Some(true));
+    assert_eq!(
+        summary.error_code.as_deref(),
+        Some("analysis_scope_required")
+    );
+    let res_val = serde_json::to_value(&res).unwrap();
+    let val: Value =
+        serde_json::from_str(res_val["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(val["code"], "analysis_scope_required");
+    assert_eq!(val["error_code"], "analysis_scope_required");
+    assert_eq!(val["application_error"]["code"], "analysis_scope_required");
+    assert_eq!(val["application_error"]["source"], "open_ontologies");
+}

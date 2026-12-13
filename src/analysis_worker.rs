@@ -76,6 +76,7 @@ impl AnalysisError {
             AnalysisError::InvalidArguments(msg) => serde_json::json!({
                 "error": msg,
                 "code": "invalid_arguments",
+                "error_code": "invalid_arguments",
                 "complete": false,
                 "analysis_complete": false,
             })
@@ -83,6 +84,7 @@ impl AnalysisError {
             AnalysisError::ScopeRequired(msg) => serde_json::json!({
                 "error": msg,
                 "code": "analysis_scope_required",
+                "error_code": "analysis_scope_required",
                 "complete": false,
                 "analysis_complete": false,
             })
@@ -90,6 +92,7 @@ impl AnalysisError {
             AnalysisError::DeadlineExceeded { max_seconds } => serde_json::json!({
                 "error": format!("Bounded analysis exceeded max_seconds ({max_seconds}s) and the worker was terminated."),
                 "code": "analysis_deadline_exceeded",
+                "error_code": "analysis_deadline_exceeded",
                 "complete": false,
                 "analysis_complete": false,
                 "partial_results_available": false,
@@ -99,6 +102,7 @@ impl AnalysisError {
             AnalysisError::Internal(msg) => serde_json::json!({
                 "error": msg,
                 "code": "analysis_worker_failed",
+                "error_code": "analysis_worker_failed",
                 "complete": false,
                 "analysis_complete": false,
             })
