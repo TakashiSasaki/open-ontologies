@@ -29,6 +29,7 @@ pub mod clinical;
 pub mod coevolve;
 pub mod communities;
 pub mod config;
+pub mod contracts;
 pub mod cq;
 pub mod defects;
 /// Explicit exceptions to a disjointness (`exceptFor`), compiled into

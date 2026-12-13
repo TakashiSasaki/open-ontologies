@@ -26,7 +26,7 @@ pub struct OpenOntologiesServer {
     tool_router: ToolRouter<Self>,
     prompt_router: PromptRouter<Self>,
     db: StateDb,
-    graph: Arc<GraphStore>,
+    pub(crate) graph: Arc<GraphStore>,
     session_id: String,
     /// Only initialize on this handler establishes its HTTP session state.
     initialized: Arc<AtomicBool>,
@@ -43,7 +43,8 @@ pub struct OpenOntologiesServer {
     /// tool that is not advertised has to be able to read the reason out of the
     /// server rather than infer it from the deployment.
     tool_surface: Arc<crate::toolfilter::ToolSurface>,
-    mcp_options: Arc<crate::mcp_results::McpRuntimeOptions>,
+    tool_filter: crate::toolfilter::ToolFilter,
+    pub(crate) mcp_options: Arc<crate::mcp_results::McpRuntimeOptions>,
     private_slots: Arc<tokio::sync::Semaphore>,
     #[cfg(feature = "embeddings")]
     vecstore: Arc<std::sync::Mutex<crate::vecstore::VecStore>>,
@@ -255,6 +256,7 @@ impl OpenOntologiesServer {
             registry,
             ontology_dirs: Arc::new(ontology_dirs),
             tool_surface,
+            tool_filter,
             mcp_options: Arc::new(crate::mcp_results::McpRuntimeOptions::default()),
             private_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             #[cfg(feature = "embeddings")]
@@ -279,8 +281,22 @@ impl OpenOntologiesServer {
         options: crate::mcp_results::McpRuntimeOptions,
     ) -> Self {
         let slots = options.max_private_workers.max(1);
+        let enable_contracts = options.contracts_origin.is_some();
         self.mcp_options = Arc::new(options);
         self.private_slots = Arc::new(tokio::sync::Semaphore::new(slots));
+        if enable_contracts {
+            let mut router = Self::tool_router() + Self::contract_tool_router();
+            let compiled_in = router.list_all().len();
+            let _ = crate::toolfilter::remove_unavailable(&mut router);
+            let servable = router.list_all().len();
+            let removed = self.tool_filter.apply(&mut router);
+            self.tool_surface = Arc::new(self.tool_filter.describe(
+                compiled_in,
+                servable,
+                servable.saturating_sub(removed.len()),
+            ));
+            self.tool_router = router;
+        }
         self
     }
 
