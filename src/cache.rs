@@ -398,8 +398,11 @@ impl CacheManager {
         let tmp = path.with_extension(format!("nt.{}.{}.tmp", std::process::id(), seq));
         fs::write(&tmp, content)
             .with_context(|| format!("write {}", tmp.display()))?;
-        fs::rename(&tmp, path)
-            .with_context(|| format!("rename {} -> {}", tmp.display(), path.display()))?;
+        if let Err(err) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err)
+                .with_context(|| format!("rename {} -> {}", tmp.display(), path.display()));
+        }
         Ok(())
     }
 
@@ -452,13 +455,38 @@ impl CacheManager {
 
     /// Remove a cache entry and its on-disk file.
     pub fn remove(&self, name: &str) -> Result<()> {
-        let entry = self.get(name)?;
-        if let Some(e) = &entry {
-            Self::remove_cache_file(&e.cache_path)?;
+        let mut conn = self.db.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let path: Option<String> = tx
+            .query_row(
+                "SELECT cache_path FROM ontology_cache WHERE name = ?1",
+                params![name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        tx.execute("DELETE FROM ontology_cache WHERE name = ?1", params![name])?;
+        let removed = path
+            .map(|p| Self::remove_cache_file_reversibly(&p))
+            .transpose()
+            .map(Option::flatten)?;
+        match tx.commit() {
+            Ok(()) => {
+                if let Some(removed) = removed {
+                    removed.discard_recovery();
+                }
+                Ok(())
+            }
+            Err(err) => {
+                if let Some(removed) = removed
+                    && let Err(restore_err) = removed.restore()
+                {
+                    return Err(anyhow!(
+                        "cache delete commit failed ({err}); recovery restore also failed: {restore_err:#}"
+                    ));
+                }
+                Err(err.into())
+            }
         }
-        let conn = self.db.conn();
-        conn.execute("DELETE FROM ontology_cache WHERE name = ?1", params![name])?;
-        Ok(())
     }
 
     /// Keep the active graph and cache on policy, deletion, or COMMIT failure.
@@ -499,14 +527,46 @@ impl CacheManager {
         use std::sync::atomic::{AtomicU64, Ordering};
         static REMOVE_SEQ: AtomicU64 = AtomicU64::new(0);
         let path_obj = Path::new(path);
+        match fs::symlink_metadata(path_obj) {
+            Ok(meta) if meta.is_dir() => {
+                return Err(anyhow!(
+                    "failed to remove ontology cache file {}: is a directory",
+                    path_obj.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "failed to stat ontology cache file {} for removal",
+                        path_obj.display()
+                    )
+                });
+            }
+        }
         loop {
             let seq = REMOVE_SEQ.fetch_add(1, Ordering::Relaxed);
             let recovery_path =
                 path_obj.with_extension(format!("nq.{}.{}.unloading", std::process::id(), seq));
-            match fs::hard_link(path_obj, &recovery_path) {
+            match fs::symlink_metadata(&recovery_path) {
+                Ok(_) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!(
+                            "failed to probe recovery cache path {}",
+                            recovery_path.display()
+                        )
+                    });
+                }
+            }
+            // Move the existing directory entry in a single atomic rename so a
+            // concurrent `atomic_write` cannot replace `path` between a
+            // hard-link step and a subsequent unlink and get deleted.
+            match fs::rename(path_obj, &recovery_path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => {
                     return Err(error).with_context(|| {
                         format!(
@@ -516,28 +576,19 @@ impl CacheManager {
                     });
                 }
             }
-            let removed = RemovedCacheFile {
+            if let Ok(meta) = fs::symlink_metadata(&recovery_path)
+                && meta.is_dir()
+            {
+                let _ = fs::rename(&recovery_path, path_obj);
+                return Err(anyhow!(
+                    "failed to remove ontology cache file {}: is a directory",
+                    path_obj.display()
+                ));
+            }
+            return Ok(Some(RemovedCacheFile {
                 path: path_obj.to_path_buf(),
                 recovery_path,
-            };
-            if let Err(error) = Self::remove_cache_file(path) {
-                removed.discard_recovery();
-                return Err(error);
-            }
-            return Ok(Some(removed));
-        }
-    }
-
-    fn remove_cache_file(path: &str) -> Result<()> {
-        match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(err).with_context(|| {
-                format!(
-                    "failed to remove ontology cache file {}",
-                    Path::new(path).display()
-                )
-            }),
+            }));
         }
     }
 
@@ -608,6 +659,24 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), b"concurrent replacement");
         assert_eq!(fs::read(&recovery_path).unwrap(), b"original bytes");
+    }
+
+    #[test]
+    fn discarding_staged_removal_does_not_delete_a_concurrent_cache_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.nq");
+        fs::write(&path, b"original bytes").unwrap();
+        let removed = CacheManager::remove_cache_file_reversibly(path.to_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(!path.exists(), "staged rename removes original entry");
+        let recovery_path = removed.recovery_path.clone();
+
+        CacheManager::atomic_write(&path, "concurrent replacement").unwrap();
+        removed.discard_recovery();
+
+        assert_eq!(fs::read(&path).unwrap(), b"concurrent replacement");
+        assert!(!recovery_path.exists());
     }
 
     #[test]
