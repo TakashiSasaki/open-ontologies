@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Fabio Rovai
+// SPDX-FileCopyrightText: 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
 // SPDX-License-Identifier: MIT
+// Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
 
 //! First-order export: hand an ontology to the automated-theorem-proving
 //! ecosystem, in TPTP FOF and in ISO/IEC 24707 CLIF.
@@ -4592,31 +4594,37 @@ pub fn export(
     let read = read_graph(triples);
 
     let problem = FolProblem::build(&read.axioms, None)?;
-    std::fs::create_dir_all(dir)?;
-    let main = dir.join(format!("ontology.{}", syntax.extension()));
-    std::fs::write(&main, syntax.render(&problem, &ontology_iri)?)?;
+    let main_name = format!("ontology.{}", syntax.extension());
+    let main = dir.join(&main_name);
+    let mut root_artifacts = vec![OutputArtifact {
+        name: main_name,
+        contents: syntax.render(&problem, &ontology_iri)?.into_bytes(),
+    }];
     // LADR mangles every symbol, so the file is unreadable without the table.
     // Written beside it rather than into it, because Mace4 echoes its input
     // and a comment per symbol would bury the clause block a reader needs.
     if syntax == Syntax::Ladr {
-        std::fs::write(
-            dir.join("symbols.tsv"),
-            ladr::table_tsv(&ladr::SymbolTable::build(&problem)?),
-        )?;
+        let symbols = ladr::table_tsv(&ladr::SymbolTable::build(&problem)?);
+        root_artifacts.push(OutputArtifact {
+            name: "symbols.tsv".to_string(),
+            contents: symbols.into_bytes(),
+        });
     }
     // The checker's own format, for every syntax, so that a run of any solver
     // over any of these files can be handed to `oo-folmodel` without going
     // back through the engine. The digest is what binds the two.
     let (problem_tsv, problem_digest) = problem.to_problem_tsv()?;
-    std::fs::write(dir.join("problem.tsv"), &problem_tsv)?;
+    root_artifacts.push(OutputArtifact {
+        name: "problem.tsv".to_string(),
+        contents: problem_tsv.into_bytes(),
+    });
 
     let mut goal_files = Vec::new();
-    let goals_dir = dir.join("goals");
-    let mut current_goal_outputs = std::collections::BTreeSet::new();
+    let mut goal_artifacts = Vec::new();
     let mut not_asked: Vec<GoalNotAsked> = Vec::new();
+    let mut new_manifest = None;
     if let Some(path) = goals {
         let text = std::fs::read_to_string(path)?;
-        std::fs::create_dir_all(&goals_dir)?;
         let mut manifest = Vec::new();
         for (i, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
@@ -4650,45 +4658,59 @@ pub fn export(
             };
             let gp = FolProblem::build(&read.axioms, Some(&ax))?;
             let name = format!("goal_{i:05}.{}", syntax.extension());
-            std::fs::write(
-                goals_dir.join(&name),
-                syntax.render(&gp, &format!("{ontology_iri}#goal-{i:05}"))?,
-            )?;
-            current_goal_outputs.insert(name.clone());
+            let goal_text = syntax.render(&gp, &format!("{ontology_iri}#goal-{i:05}"))?;
+            goal_artifacts.push(OutputArtifact {
+                name: name.clone(),
+                contents: goal_text.into_bytes(),
+            });
             let (gtsv, gdigest) = gp.to_problem_tsv()?;
             let gtsv_name = format!("goal_{i:05}.problem.tsv");
-            std::fs::write(goals_dir.join(&gtsv_name), gtsv)?;
-            current_goal_outputs.insert(gtsv_name.clone());
-            if syntax == Syntax::Ladr {
+            goal_artifacts.push(OutputArtifact {
+                name: gtsv_name.clone(),
+                contents: gtsv.into_bytes(),
+            });
+            let symbols_name = if syntax == Syntax::Ladr {
                 let symbols_name = format!("goal_{i:05}.symbols.tsv");
-                std::fs::write(
-                    goals_dir.join(&symbols_name),
-                    ladr::table_tsv(&ladr::SymbolTable::build(&gp)?),
-                )?;
-                current_goal_outputs.insert(symbols_name);
-            }
-            manifest.push(serde_json::json!({
+                let symbols = ladr::table_tsv(&ladr::SymbolTable::build(&gp)?);
+                goal_artifacts.push(OutputArtifact {
+                    name: symbols_name.clone(),
+                    contents: symbols.into_bytes(),
+                });
+                Some(symbols_name)
+            } else {
+                None
+            };
+            let mut goal_entry = serde_json::json!({
                 "file": name,
                 "checker_problem_file": gtsv_name,
                 "checker_problem_digest": gdigest,
                 "triple": [s, p, o],
                 "axiom_form": axiom_label(&ax),
-            }));
+            });
+            if let Some(symbols_name) = symbols_name {
+                goal_entry["symbols_file"] = serde_json::json!(symbols_name);
+            }
+            manifest.push(goal_entry);
             goal_files.push(1);
         }
-        std::fs::write(
-            dir.join("goals.json"),
-            serde_json::to_string_pretty(&serde_json::json!({
-                "goals": manifest,
-                "not_asked": not_asked,
-            }))?,
-        )?;
-    } else {
-        remove_if_exists(&dir.join("goals.json"))?;
+        new_manifest = Some(serde_json::json!({
+            "goals": manifest,
+            "not_asked": not_asked,
+        }));
     }
-    if goals_dir.exists() {
-        remove_stale_goal_outputs(&goals_dir, &current_goal_outputs)?;
-    }
+
+    std::fs::create_dir_all(dir)?;
+    let output_root = SafeOutputDirectory::open_root(dir)?;
+    let _export_lock = output_root.acquire_export_lock()?;
+    let previous_goal_outputs = read_previous_goal_outputs(&output_root)?;
+    publish_outputs(
+        &output_root,
+        goals.is_some(),
+        &previous_goal_outputs,
+        &root_artifacts,
+        &goal_artifacts,
+        new_manifest,
+    )?;
 
     let report = serde_json::json!({
         "syntax": syntax.name(),
@@ -4769,44 +4791,2264 @@ pub fn export(
     Ok(report.to_string())
 }
 
-/// Remove only goal artifacts this exporter owns but the current manifest no
-/// longer names. Reusing an output directory for a shorter goal list must not
-/// leave old problems beside the new manifest; unrelated user files survive.
-fn remove_stale_goal_outputs(
-    goals_dir: &std::path::Path,
-    current: &std::collections::BTreeSet<String>,
-) -> anyhow::Result<()> {
-    for entry in std::fs::read_dir(goals_dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            continue;
+/// File identity recorded for an exporter-owned output. Names alone are not
+/// sufficient ownership proof: a user may replace a manifest-listed path.
+/// On Unix, identity uses `(device, inode)` (note: across deletion/recreation
+/// an OS may reuse an inode, so this detects normal replacement rather than
+/// proving cryptographic permanence). On non-Unix, identity uses `(size, sha256)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(not(unix))]
+    size: u64,
+    #[cfg(not(unix))]
+    sha256: [u8; 32],
+}
+
+impl FileIdentity {
+    #[cfg(unix)]
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
         }
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let Some((index, suffix)) = name.strip_prefix("goal_").and_then(|s| s.split_once('.'))
-        else {
-            continue;
-        };
-        if index.is_empty()
-            || !index.chars().all(|c| c.is_ascii_digit())
-            || !matches!(
-                suffix,
-                "p" | "clif" | "cgif" | "smt2" | "in" | "problem.tsv" | "symbols.tsv"
-            )
-            || current.contains(&name)
+    }
+
+    #[cfg(not(unix))]
+    fn from_bytes(bytes: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        Self {
+            size: bytes.len() as u64,
+            sha256: digest,
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn from_path(path: &std::path::Path) -> anyhow::Result<Self> {
+        let bytes = std::fs::read(path)?;
+        Ok(Self::from_bytes(&bytes))
+    }
+
+    fn to_manifest_json(self) -> serde_json::Value {
+        #[cfg(unix)]
         {
-            continue;
+            serde_json::json!({
+                "device": self.device,
+                "inode": self.inode,
+            })
         }
-        std::fs::remove_file(entry.path())?;
+        #[cfg(not(unix))]
+        {
+            let mut hex = String::with_capacity(64);
+            for b in self.sha256 {
+                use std::fmt::Write;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            serde_json::json!({
+                "size": self.size,
+                "sha256": hex,
+            })
+        }
+    }
+
+    fn from_manifest(value: &serde_json::Value) -> anyhow::Result<Self> {
+        #[cfg(unix)]
+        {
+            let device = value
+                .get("device")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| anyhow::anyhow!("TPTP owned-output identity has no device number"))?;
+            let inode = value
+                .get("inode")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| anyhow::anyhow!("TPTP owned-output identity has no inode number"))?;
+            Ok(Self { device, inode })
+        }
+        #[cfg(not(unix))]
+        {
+            let size = value
+                .get("size")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| anyhow::anyhow!("TPTP owned-output identity has no file size"))?;
+            let hex_str = value
+                .get("sha256")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(|| anyhow::anyhow!("TPTP owned-output identity has no valid sha256"))?;
+            let mut sha256 = [0u8; 32];
+            for (i, slot) in sha256.iter_mut().enumerate() {
+                *slot = u8::from_str_radix(&hex_str[i * 2..i * 2 + 2], 16)?;
+            }
+            Ok(Self { size, sha256 })
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct PreviousGoalOutputs {
+    files: std::collections::BTreeMap<String, FileIdentity>,
+    manifest_identity: Option<FileIdentity>,
+}
+
+struct OutputArtifact {
+    name: String,
+    contents: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FileInfo {
+    identity: FileIdentity,
+    is_regular: bool,
+    is_directory: bool,
+}
+
+static NEXT_TPTP_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn next_tptp_temp_name(prefix: &str) -> String {
+    use std::sync::atomic::Ordering;
+
+    let sequence = NEXT_TPTP_TEMP.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}{}-{sequence}", std::process::id())
+}
+
+const TPTP_EXPORT_LOCK_NAME: &str = ".tptp-export.lock";
+
+#[cfg(not(unix))]
+static TPTP_EXPORT_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct ExportLockGuard {
+    #[cfg(unix)]
+    _file: std::fs::File,
+    #[cfg(not(unix))]
+    _file: std::fs::File,
+    #[cfg(not(unix))]
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+/// An opened output directory. On Unix, all descendant operations are relative
+/// to its descriptor, and child/file opens refuse symlinks. This prevents a
+/// replaced `goals` path or artifact symlink from redirecting writes outside
+/// the selected output tree.
+#[derive(Debug)]
+struct SafeOutputDirectory {
+    path: std::path::PathBuf,
+    #[cfg(unix)]
+    fd: std::fs::File,
+    #[cfg(unix)]
+    ancestors: Vec<(std::fs::File, String, u64, u64)>,
+}
+
+impl SafeOutputDirectory {
+    fn open_root(path: &std::path::Path) -> anyhow::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::FromRawFd;
+            use std::os::unix::ffi::OsStrExt;
+
+            let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+            // The caller selected the root; following a symlink at that exact
+            // path is allowed. Descendants are opened relative to this handle.
+            let fd = unsafe {
+                libc::open(
+                    c_path.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                )
+            };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            Ok(Self {
+                path: path.to_path_buf(),
+                fd: unsafe { std::fs::File::from_raw_fd(fd) },
+                ancestors: Vec::new(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            if !std::fs::metadata(path)?.is_dir() {
+                anyhow::bail!("TPTP output root is not a directory: {}", path.display());
+            }
+            Ok(Self {
+                path: path.to_path_buf(),
+            })
+        }
+    }
+
+    fn acquire_export_lock(&self) -> anyhow::Result<ExportLockGuard> {
+        self.ensure_attached()?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+
+            // Lock a writable regular lockfile opened with O_NOFOLLOW rather
+            // than an O_RDONLY directory fd (which fails on some NFS/FS setups).
+            loop {
+                let file = self.open_file_unix(
+                    TPTP_EXPORT_LOCK_NAME,
+                    libc::O_RDWR | libc::O_CREAT,
+                    0o666,
+                )?;
+                let metadata = file.metadata()?;
+                if !metadata.is_file() {
+                    anyhow::bail!(
+                        "TPTP export lock path is not a regular file: {}",
+                        self.path.join(TPTP_EXPORT_LOCK_NAME).display()
+                    );
+                }
+                let locked_id = FileIdentity::from_metadata(&metadata);
+                loop {
+                    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                        break;
+                    }
+                    let error = std::io::Error::last_os_error();
+                    if error.raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    return Err(error.into());
+                }
+                self.ensure_attached()?;
+                if let Some(current) = self.file_info_if_exists(TPTP_EXPORT_LOCK_NAME)?
+                    && current.is_regular
+                    && current.identity == locked_id
+                {
+                    return Ok(ExportLockGuard { _file: file });
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let guard = TPTP_EXPORT_MUTEX
+                .lock()
+                .map_err(|_| anyhow::anyhow!("TPTP exporter lock was poisoned"))?;
+            let lock_path = self.path.join(TPTP_EXPORT_LOCK_NAME);
+            match std::fs::symlink_metadata(&lock_path) {
+                Ok(m) if m.file_type().is_symlink() || !m.is_file() => {
+                    anyhow::bail!(
+                        "TPTP export lock path is not a regular file: {}",
+                        lock_path.display()
+                    );
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .open(&lock_path)?;
+            Ok(ExportLockGuard {
+                _file: file,
+                _guard: guard,
+            })
+        }
+    }
+
+    fn ensure_attached(&self) -> anyhow::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::{AsRawFd, FromRawFd};
+            use std::os::unix::fs::MetadataExt;
+
+            for (parent, name, expected_device, expected_inode) in &self.ancestors {
+                let c_name = component_cstring(name)?;
+                let fd = unsafe {
+                    libc::openat(
+                        parent.as_raw_fd(),
+                        c_name.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                    )
+                };
+                if fd < 0 {
+                    return Err(anyhow::Error::new(std::io::Error::last_os_error()).context(
+                        format!(
+                            "TPTP output directory is detached from its parent: {}",
+                            self.path.display()
+                        ),
+                    ));
+                }
+                let child = unsafe { std::fs::File::from_raw_fd(fd) };
+                let metadata = child.metadata()?;
+                if metadata.dev() != *expected_device || metadata.ino() != *expected_inode {
+                    anyhow::bail!(
+                        "TPTP output directory was replaced: {}",
+                        self.path.display()
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn wrap_child_directory(
+        &self,
+        name: &str,
+        child: std::fs::File,
+    ) -> anyhow::Result<(Self, FileIdentity)> {
+        let identity = FileIdentity::from_metadata(&child.metadata()?);
+        let mut ancestors = Vec::with_capacity(self.ancestors.len() + 1);
+        for (parent, ancestor_name, device, inode) in &self.ancestors {
+            ancestors.push((parent.try_clone()?, ancestor_name.clone(), *device, *inode));
+        }
+        ancestors.push((
+            self.fd.try_clone()?,
+            name.to_string(),
+            identity.device,
+            identity.inode,
+        ));
+        Ok((
+            Self {
+                path: self.path.join(name),
+                fd: child,
+                ancestors,
+            },
+            identity,
+        ))
+    }
+
+    fn open_subdirectory(&self, name: &str, create: bool) -> anyhow::Result<Option<Self>> {
+        self.ensure_attached()?;
+        validate_output_component(name)?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::{AsRawFd, FromRawFd};
+
+            let c_name = component_cstring(name)?;
+            let mut created_here = false;
+            if create {
+                let result = unsafe { libc::mkdirat(self.fd.as_raw_fd(), c_name.as_ptr(), 0o777) };
+                if result == 0 {
+                    created_here = true;
+                } else {
+                    let error = std::io::Error::last_os_error();
+                    if error.raw_os_error() != Some(libc::EEXIST) {
+                        return Err(error.into());
+                    }
+                }
+            }
+            let opened = (|| -> anyhow::Result<Option<Self>> {
+                let fd = unsafe {
+                    libc::openat(
+                        self.fd.as_raw_fd(),
+                        c_name.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                    )
+                };
+                if fd < 0 {
+                    let error = std::io::Error::last_os_error();
+                    if !create && error.raw_os_error() == Some(libc::ENOENT) {
+                        return Ok(None);
+                    }
+                    return Err(error.into());
+                }
+                let child = unsafe { std::fs::File::from_raw_fd(fd) };
+                let (dir, _) = self.wrap_child_directory(name, child)?;
+                Ok(Some(dir))
+            })();
+            if created_here && opened.is_err() {
+                let _ = unsafe {
+                    libc::unlinkat(self.fd.as_raw_fd(), c_name.as_ptr(), libc::AT_REMOVEDIR)
+                };
+            }
+            opened
+        }
+        #[cfg(not(unix))]
+        {
+            let child_path = self.path.join(name);
+            let mut created_here = false;
+            match std::fs::symlink_metadata(&child_path) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        anyhow::bail!("TPTP subdirectory is not a directory: {}", child_path.display());
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    if !create {
+                        return Ok(None);
+                    }
+                    std::fs::create_dir(&child_path)?;
+                    created_here = true;
+                }
+                Err(err) => return Err(err.into()),
+            }
+            let meta = match std::fs::symlink_metadata(&child_path) {
+                Ok(m) if !m.file_type().is_symlink() && m.is_dir() => m,
+                Ok(_) => {
+                    if created_here {
+                        let _ = std::fs::remove_dir(&child_path);
+                    }
+                    anyhow::bail!("TPTP subdirectory is not a directory: {}", child_path.display());
+                }
+                Err(err) => {
+                    if created_here {
+                        let _ = std::fs::remove_dir(&child_path);
+                    }
+                    return Err(err.into());
+                }
+            };
+            let _ = meta;
+            Ok(Some(Self { path: child_path }))
+        }
+    }
+
+    fn create_new_subdirectory(&self, name: &str) -> anyhow::Result<(Self, FileIdentity)> {
+        self.ensure_attached()?;
+        validate_output_component(name)?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::{AsRawFd, FromRawFd};
+
+            let c_name = component_cstring(name)?;
+            let result = unsafe { libc::mkdirat(self.fd.as_raw_fd(), c_name.as_ptr(), 0o777) };
+            if result < 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            let opened = (|| -> anyhow::Result<(Self, FileIdentity)> {
+                let fd = unsafe {
+                    libc::openat(
+                        self.fd.as_raw_fd(),
+                        c_name.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                    )
+                };
+                if fd < 0 {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+                let child = unsafe { std::fs::File::from_raw_fd(fd) };
+                self.wrap_child_directory(name, child)
+            })();
+            if opened.is_err() {
+                let _ = unsafe {
+                    libc::unlinkat(self.fd.as_raw_fd(), c_name.as_ptr(), libc::AT_REMOVEDIR)
+                };
+            }
+            opened
+        }
+        #[cfg(not(unix))]
+        {
+            let child_path = self.path.join(name);
+            std::fs::create_dir(&child_path)?;
+            let meta = match std::fs::symlink_metadata(&child_path) {
+                Ok(m) if !m.file_type().is_symlink() && m.is_dir() => m,
+                _ => {
+                    let _ = std::fs::remove_dir(&child_path);
+                    anyhow::bail!("new TPTP subdirectory is invalid: {}", child_path.display());
+                }
+            };
+            let _ = meta;
+            Ok((
+                Self { path: child_path },
+                FileIdentity::from_bytes(b"<dir>"),
+            ))
+        }
+    }
+
+    fn create_private_subdirectory(&self) -> anyhow::Result<(String, Self, FileIdentity)> {
+        self.ensure_attached()?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+
+            for _ in 0..128 {
+                let name = next_tptp_temp_name(".tptp-stage-");
+                let c_name = component_cstring(&name)?;
+                let result = unsafe { libc::mkdirat(self.fd.as_raw_fd(), c_name.as_ptr(), 0o700) };
+                if result == 0 {
+                    let opened = (|| -> anyhow::Result<(Self, FileIdentity)> {
+                        let directory = self
+                            .open_subdirectory(&name, false)?
+                            .ok_or_else(|| anyhow::anyhow!("new TPTP stage directory disappeared"))?;
+                        let identity = FileIdentity::from_metadata(&directory.fd.metadata()?);
+                        Ok((directory, identity))
+                    })();
+                    return match opened {
+                        Ok((directory, identity)) => Ok((name, directory, identity)),
+                        Err(err) => {
+                            let _ = unsafe {
+                                libc::unlinkat(
+                                    self.fd.as_raw_fd(),
+                                    c_name.as_ptr(),
+                                    libc::AT_REMOVEDIR,
+                                )
+                            };
+                            Err(err)
+                        }
+                    };
+                }
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::EEXIST) {
+                    return Err(error.into());
+                }
+            }
+            anyhow::bail!("could not allocate a private TPTP stage directory")
+        }
+        #[cfg(not(unix))]
+        {
+            for _ in 0..128 {
+                let name = next_tptp_temp_name(".tptp-stage-");
+                let child_path = self.path.join(&name);
+                match std::fs::create_dir(&child_path) {
+                    Ok(()) => match self.open_subdirectory(&name, false) {
+                        Ok(Some(directory)) => {
+                            return Ok((name, directory, FileIdentity::from_bytes(b"<dir>")));
+                        }
+                        Ok(None) => {
+                            let _ = std::fs::remove_dir(&child_path);
+                            anyhow::bail!("new TPTP stage directory disappeared");
+                        }
+                        Err(err) => {
+                            let _ = std::fs::remove_dir(&child_path);
+                            return Err(err);
+                        }
+                    },
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            anyhow::bail!("could not allocate a private TPTP stage directory")
+        }
+    }
+
+    fn file_info_if_exists(&self, name: &str) -> anyhow::Result<Option<FileInfo>> {
+        self.ensure_attached()?;
+        validate_output_component(name)?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+
+            let c_name = component_cstring(name)?;
+            let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
+            let result = unsafe {
+                libc::fstatat(
+                    self.fd.as_raw_fd(),
+                    c_name.as_ptr(),
+                    metadata.as_mut_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            if result < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() == Some(libc::ENOENT) {
+                    return Ok(None);
+                }
+                return Err(error.into());
+            }
+            let metadata = unsafe { metadata.assume_init() };
+            let file_type = metadata.st_mode & libc::S_IFMT;
+            Ok(Some(FileInfo {
+                identity: FileIdentity {
+                    device: metadata.st_dev as u64,
+                    inode: metadata.st_ino as u64,
+                },
+                is_regular: file_type == libc::S_IFREG,
+                is_directory: file_type == libc::S_IFDIR,
+            }))
+        }
+        #[cfg(not(unix))]
+        {
+            let path = self.path.join(name);
+            let metadata = match std::fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.into()),
+            };
+            if metadata.file_type().is_symlink() {
+                return Ok(Some(FileInfo {
+                    identity: FileIdentity::from_bytes(b""),
+                    is_regular: false,
+                    is_directory: false,
+                }));
+            }
+            if metadata.is_dir() {
+                return Ok(Some(FileInfo {
+                    identity: FileIdentity::from_bytes(b"<dir>"),
+                    is_regular: false,
+                    is_directory: true,
+                }));
+            }
+            let identity = if metadata.is_file() {
+                FileIdentity::from_path(&path)?
+            } else {
+                FileIdentity::from_bytes(b"")
+            };
+            Ok(Some(FileInfo {
+                identity,
+                is_regular: metadata.is_file(),
+                is_directory: false,
+            }))
+        }
+    }
+
+    fn write_new_file(&self, name: &str, contents: &[u8]) -> anyhow::Result<FileIdentity> {
+        use std::io::Write;
+
+        self.ensure_attached()?;
+        validate_output_component(name)?;
+        #[cfg(unix)]
+        {
+            let mut file = self.open_file_unix(
+                name,
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NONBLOCK,
+                0o666,
+            )?;
+            let result = (|| -> anyhow::Result<FileIdentity> {
+                file.write_all(contents)?;
+                file.sync_all()?;
+                Ok(FileIdentity::from_metadata(&file.metadata()?))
+            })();
+            if result.is_err() {
+                drop(file);
+                let _ = self.remove_file_if_exists(name);
+            }
+            result
+        }
+        #[cfg(not(unix))]
+        {
+            let path = self.path.join(name);
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            let result = (|| -> anyhow::Result<FileIdentity> {
+                file.write_all(contents)?;
+                file.sync_all()?;
+                Ok(FileIdentity::from_bytes(contents))
+            })();
+            if result.is_err() {
+                drop(file);
+                let _ = self.remove_file_if_exists(name);
+            }
+            result
+        }
+    }
+
+    fn rename_noreplace(
+        &self,
+        name: &str,
+        destination: &SafeOutputDirectory,
+        destination_name: &str,
+    ) -> anyhow::Result<()> {
+        validate_output_component(name)?;
+        validate_output_component(destination_name)?;
+        self.ensure_attached()?;
+        destination.ensure_attached()?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+
+            let source = component_cstring(name)?;
+            let target = component_cstring(destination_name)?;
+            #[cfg(target_os = "linux")]
+            {
+                const RENAME_NOREPLACE: u32 = 1;
+                let result = unsafe {
+                    libc::syscall(
+                        libc::SYS_renameat2,
+                        self.fd.as_raw_fd(),
+                        source.as_ptr(),
+                        destination.fd.as_raw_fd(),
+                        target.as_ptr(),
+                        RENAME_NOREPLACE,
+                    )
+                };
+                if result == 0 {
+                    return Ok(());
+                }
+                let error = std::io::Error::last_os_error();
+                if !matches!(error.raw_os_error(), Some(libc::ENOSYS) | Some(libc::EINVAL)) {
+                    return Err(error.into());
+                }
+            }
+            let linked = unsafe {
+                libc::linkat(
+                    self.fd.as_raw_fd(),
+                    source.as_ptr(),
+                    destination.fd.as_raw_fd(),
+                    target.as_ptr(),
+                    0,
+                )
+            };
+            if linked == 0 {
+                let unlinked = unsafe { libc::unlinkat(self.fd.as_raw_fd(), source.as_ptr(), 0) };
+                if unlinked < 0 {
+                    let err = std::io::Error::last_os_error();
+                    let _ = unsafe {
+                        libc::unlinkat(destination.fd.as_raw_fd(), target.as_ptr(), 0)
+                    };
+                    return Err(err.into());
+                }
+                return Ok(());
+            }
+            let link_err = std::io::Error::last_os_error();
+            if !matches!(
+                link_err.raw_os_error(),
+                Some(libc::EPERM) | Some(libc::ENOTSUP) | Some(libc::EXDEV) | Some(libc::EACCES)
+            ) {
+                return Err(link_err.into());
+            }
+            if destination.file_info_if_exists(destination_name)?.is_some() {
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+            }
+            let renamed = unsafe {
+                libc::renameat(
+                    self.fd.as_raw_fd(),
+                    source.as_ptr(),
+                    destination.fd.as_raw_fd(),
+                    target.as_ptr(),
+                )
+            };
+            if renamed < 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let src_path = self.path.join(name);
+            let dst_path = destination.path.join(destination_name);
+            if destination.file_info_if_exists(destination_name)?.is_some() {
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+            }
+            std::fs::rename(src_path, dst_path)?;
+            Ok(())
+        }
+    }
+
+    fn exchange_files(
+        &self,
+        name: &str,
+        destination: &SafeOutputDirectory,
+        destination_name: &str,
+        stage: &SafeOutputDirectory,
+    ) -> anyhow::Result<()> {
+        validate_output_component(name)?;
+        validate_output_component(destination_name)?;
+        self.ensure_attached()?;
+        destination.ensure_attached()?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            const RENAME_EXCHANGE: u32 = 2;
+
+            let source = component_cstring(name)?;
+            let target = component_cstring(destination_name)?;
+            let result = unsafe {
+                libc::syscall(
+                    libc::SYS_renameat2,
+                    self.fd.as_raw_fd(),
+                    source.as_ptr(),
+                    destination.fd.as_raw_fd(),
+                    target.as_ptr(),
+                    RENAME_EXCHANGE,
+                )
+            };
+            if result == 0 {
+                return Ok(());
+            }
+            let error = std::io::Error::last_os_error();
+            if !matches!(error.raw_os_error(), Some(libc::ENOSYS) | Some(libc::EINVAL)) {
+                return Err(error.into());
+            }
+        }
+        // Portable fallback under the export lock: move destination aside to a
+        // fresh temp name inside `stage`, place `self/name` at destination,
+        // then move the displaced file back into `self/name`.
+        let temp_name = next_tptp_temp_name(".tptp-xchg-");
+        destination.rename_noreplace(destination_name, stage, &temp_name)?;
+        if let Err(err) = self.rename_noreplace(name, destination, destination_name) {
+            let _ = stage.rename_noreplace(&temp_name, destination, destination_name);
+            return Err(err);
+        }
+        if let Err(err) = stage.rename_noreplace(&temp_name, self, name) {
+            let _ = destination.rename_noreplace(destination_name, self, name);
+            let _ = stage.rename_noreplace(&temp_name, destination, destination_name);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn remove_empty_subdirectory_if_identity_matches(
+        &self,
+        name: &str,
+        expected_identity: FileIdentity,
+    ) -> anyhow::Result<()> {
+        self.ensure_attached()?;
+        let Some(info) = self.file_info_if_exists(name)? else {
+            return Ok(());
+        };
+        if !info.is_directory || info.identity != expected_identity {
+            anyhow::bail!("refusing to remove a replaced TPTP subdirectory");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+
+            let c_name = component_cstring(name)?;
+            let result =
+                unsafe { libc::unlinkat(self.fd.as_raw_fd(), c_name.as_ptr(), libc::AT_REMOVEDIR) };
+            if result < 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::remove_dir(self.path.join(name))?;
+            Ok(())
+        }
+    }
+
+    fn read_file_if_exists(
+        &self,
+        name: &str,
+    ) -> anyhow::Result<Option<(Vec<u8>, Option<FileIdentity>)>> {
+        self.ensure_attached()?;
+        validate_output_component(name)?;
+        #[cfg(unix)]
+        {
+            use std::io::Read;
+
+            let mut file = match self.open_file_unix(name, libc::O_RDONLY | libc::O_NONBLOCK, 0) {
+                Ok(file) => file,
+                Err(error) if error.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            let metadata = file.metadata()?;
+            if !metadata.is_file() {
+                anyhow::bail!(
+                    "TPTP manifest is not a regular file: {}",
+                    self.path.join(name).display()
+                );
+            }
+            let identity = FileIdentity::from_metadata(&metadata);
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            Ok(Some((bytes, Some(identity))))
+        }
+        #[cfg(not(unix))]
+        {
+            let path = self.path.join(name);
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    anyhow::bail!("refusing symlinked TPTP manifest {}", path.display())
+                }
+                Ok(metadata) if !metadata.is_file() => {
+                    anyhow::bail!("TPTP manifest is not a regular file: {}", path.display())
+                }
+                Ok(_) => {
+                    let bytes = std::fs::read(&path)?;
+                    let identity = FileIdentity::from_bytes(&bytes);
+                    Ok(Some((bytes, Some(identity))))
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error.into()),
+            }
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    fn write_file(
+        &self,
+        name: &str,
+        contents: &[u8],
+        replace_existing: bool,
+    ) -> anyhow::Result<()> {
+        self.ensure_attached()?;
+        validate_output_component(name)?;
+        if replace_existing {
+            match self.open_file_unix(name, libc::O_RDONLY | libc::O_NONBLOCK, 0) {
+                Ok(file) if file.metadata()?.is_file() => {}
+                Ok(_) => anyhow::bail!(
+                    "TPTP output is not a regular file: {}",
+                    self.path.join(name).display()
+                ),
+                Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {}
+                Err(error) => return Err(error.into()),
+            }
+            return self.write_file_atomic(name, contents);
+        }
+
+        let staged_name = next_tptp_temp_name(".tptp-output-new-");
+        self.write_new_file(&staged_name, contents)?;
+        if let Err(error) = self.rename_noreplace(&staged_name, self, name) {
+            let _ = self.remove_file_if_exists(&staged_name);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    #[cfg(all(test, unix))]
+    fn write_file_atomic(&self, name: &str, contents: &[u8]) -> anyhow::Result<()> {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
+        let destination = component_cstring(name)?;
+        for _ in 0..128 {
+            let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
+            let temp_name = format!(".tptp-output-{}-{sequence}.tmp", std::process::id());
+            let mut file = match self.open_file_unix(
+                &temp_name,
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+                0o666,
+            ) {
+                Ok(file) => file,
+                Err(error) if error.raw_os_error() == Some(libc::EEXIST) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let result = (|| -> anyhow::Result<()> {
+                file.write_all(contents)?;
+                file.sync_all()?;
+                self.ensure_attached()?;
+                let temp = component_cstring(&temp_name)?;
+                let result = unsafe {
+                    libc::renameat(
+                        self.fd.as_raw_fd(),
+                        temp.as_ptr(),
+                        self.fd.as_raw_fd(),
+                        destination.as_ptr(),
+                    )
+                };
+                if result < 0 {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = self.remove_file_if_exists(&temp_name);
+            }
+            return result;
+        }
+        anyhow::bail!("could not allocate a temporary TPTP manifest filename")
+    }
+
+    fn remove_file_if_exists(&self, name: &str) -> anyhow::Result<()> {
+        self.ensure_attached()?;
+        validate_output_component(name)?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+
+            let c_name = component_cstring(name)?;
+            let result = unsafe { libc::unlinkat(self.fd.as_raw_fd(), c_name.as_ptr(), 0) };
+            if result == 0 {
+                return Ok(());
+            }
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ENOENT) {
+                Ok(())
+            } else {
+                Err(error.into())
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            match std::fs::remove_file(self.path.join(name)) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn open_file_unix(
+        &self,
+        name: &str,
+        flags: libc::c_int,
+        mode: libc::mode_t,
+    ) -> std::io::Result<std::fs::File> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+
+        let c_name = component_cstring(name)?;
+        let fd = unsafe {
+            libc::openat(
+                self.fd.as_raw_fd(),
+                c_name.as_ptr(),
+                flags | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                mode,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+    }
+}
+
+fn validate_output_component(name: &str) -> anyhow::Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        anyhow::bail!("invalid TPTP output path component: {name:?}");
     }
     Ok(())
 }
 
-fn remove_if_exists(path: &std::path::Path) -> anyhow::Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
+#[cfg(unix)]
+fn component_cstring(name: &str) -> std::io::Result<std::ffi::CString> {
+    validate_output_component(name)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    std::ffi::CString::new(name)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))
+}
+
+fn read_previous_goal_outputs(
+    output_root: &SafeOutputDirectory,
+) -> anyhow::Result<PreviousGoalOutputs> {
+    let Some((bytes, manifest_identity)) = output_root.read_file_if_exists("goals.json")? else {
+        return Ok(PreviousGoalOutputs::default());
+    };
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
+        anyhow::anyhow!(
+            "invalid TPTP goals manifest {}: {error}",
+            output_root.path.join("goals.json").display()
+        )
+    })?;
+    let goals = manifest
+        .get("goals")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| anyhow::anyhow!("TPTP goals manifest has no goals array"))?;
+
+    let mut outputs = std::collections::BTreeMap::new();
+    for goal in goals {
+        let file = goal
+            .get("file")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("TPTP goals manifest entry has no file name"))?;
+        let file_stem = goal_problem_stem(file)
+            .ok_or_else(|| anyhow::anyhow!("unsafe goal output name in TPTP manifest: {file:?}"))?;
+        add_owned_goal_output(&mut outputs, file)?;
+
+        let checker_file = goal
+            .get("checker_problem_file")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                anyhow::anyhow!("TPTP goals manifest entry has no checker problem file")
+            })?;
+        let expected_checker_file = format!("{file_stem}.problem.tsv");
+        if checker_file != expected_checker_file {
+            anyhow::bail!(
+                "TPTP goal manifest artifacts do not share a goal stem: {file:?} and {checker_file:?}"
+            );
+        }
+        add_owned_goal_output(&mut outputs, checker_file)?;
+
+        if let Some(symbols_file) = goal.get("symbols_file") {
+            let symbols_file = symbols_file.as_str().ok_or_else(|| {
+                anyhow::anyhow!("TPTP goal manifest symbols_file is not a string")
+            })?;
+            let expected_symbols_file = format!("{file_stem}.symbols.tsv");
+            if symbols_file != expected_symbols_file {
+                anyhow::bail!(
+                    "TPTP goal manifest artifacts do not share a goal stem: {file:?} and {symbols_file:?}"
+                );
+            }
+            add_owned_goal_output(&mut outputs, symbols_file)?;
+        } else if file.ends_with(".in") {
+            // Older manifests did not list LADR symbol tables, but their
+            // `.in` goal name identifies the sibling table this exporter wrote.
+            add_owned_goal_output(&mut outputs, &format!("{file_stem}.symbols.tsv"))?;
+        }
+    }
+
+    if let Some(owned_outputs) = manifest.get("owned_outputs") {
+        let owned_outputs = owned_outputs
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("TPTP goals manifest owned_outputs is not an object"))?;
+        for (name, identity) in owned_outputs {
+            let entry = outputs.get_mut(name).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "TPTP manifest ownership metadata names an unlisted output: {name:?}"
+                )
+            })?;
+            *entry = Some(FileIdentity::from_manifest(identity)?);
+        }
+    }
+
+    let mut verified_outputs = std::collections::BTreeMap::new();
+    let mut missing_ownership = Vec::new();
+    for (name, identity) in outputs {
+        match identity {
+            Some(identity) => {
+                verified_outputs.insert(name, identity);
+            }
+            None => missing_ownership.push(name),
+        }
+    }
+    if !missing_ownership.is_empty() {
+        anyhow::bail!(
+            "refusing to reuse TPTP output directory {} with legacy goals.json missing verifiable owned_outputs file identities ({}); export into a fresh output directory",
+            output_root.path.display(),
+            missing_ownership.join(", ")
+        );
+    }
+
+    Ok(PreviousGoalOutputs {
+        files: verified_outputs,
+        manifest_identity,
+    })
+}
+
+fn goal_problem_stem(name: &str) -> Option<&str> {
+    let (index, suffix) = name.strip_prefix("goal_")?.split_once('.')?;
+    if index.is_empty()
+        || !index.chars().all(|c| c.is_ascii_digit())
+        || !matches!(suffix, "p" | "clif" | "cgif" | "smt2" | "in")
+    {
+        return None;
+    }
+    let stem_len = name.len().checked_sub(suffix.len() + 1)?;
+    name.get(..stem_len)
+}
+
+fn add_owned_goal_output(
+    outputs: &mut std::collections::BTreeMap<String, Option<FileIdentity>>,
+    name: &str,
+) -> anyhow::Result<()> {
+    if !is_safe_goal_output_name(name) {
+        anyhow::bail!("unsafe goal output name in TPTP manifest: {name:?}");
+    }
+    if outputs.insert(name.to_string(), None).is_some() {
+        anyhow::bail!("duplicate goal output name in TPTP manifest: {name:?}");
+    }
+    Ok(())
+}
+
+fn is_safe_goal_output_name(name: &str) -> bool {
+    let Some((index, suffix)) = name.strip_prefix("goal_").and_then(|s| s.split_once('.')) else {
+        return false;
+    };
+    !index.is_empty()
+        && index.chars().all(|c| c.is_ascii_digit())
+        && matches!(
+            suffix,
+            "p" | "clif" | "cgif" | "smt2" | "in" | "problem.tsv" | "symbols.tsv"
+        )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutputTarget {
+    Root,
+    Goals,
+}
+
+enum CommitChange {
+    Replace {
+        target: OutputTarget,
+        name: String,
+        stage_name: String,
+        new_identity: FileIdentity,
+    },
+    Create {
+        target: OutputTarget,
+        name: String,
+        stage_name: String,
+        new_identity: FileIdentity,
+    },
+    Delete {
+        target: OutputTarget,
+        name: String,
+        backup_name: String,
+    },
+}
+
+fn target_directory<'a>(
+    output_root: &'a SafeOutputDirectory,
+    goals_dir: Option<&'a SafeOutputDirectory>,
+    target: OutputTarget,
+) -> anyhow::Result<&'a SafeOutputDirectory> {
+    match target {
+        OutputTarget::Root => Ok(output_root),
+        OutputTarget::Goals => {
+            goals_dir.ok_or_else(|| anyhow::anyhow!("goals directory disappeared during transaction"))
+        }
+    }
+}
+
+fn rollback_one_change(
+    output_root: &SafeOutputDirectory,
+    goals_dir: Option<&SafeOutputDirectory>,
+    stage: &SafeOutputDirectory,
+    change: &CommitChange,
+) -> anyhow::Result<()> {
+    match change {
+        CommitChange::Replace {
+            target,
+            name,
+            stage_name,
+            new_identity,
+        } => {
+            let dir = target_directory(output_root, goals_dir, *target)?;
+            dir.ensure_attached()?;
+            if dir.file_info_if_exists(name)?.is_none() {
+                stage.rename_noreplace(stage_name, dir, name)?;
+                return Ok(());
+            }
+            stage.exchange_files(stage_name, dir, name, stage)?;
+            let staged = stage.file_info_if_exists(stage_name)?;
+            if staged.map(|info| info.identity) != Some(*new_identity) {
+                anyhow::bail!(
+                    "rollback preserved a concurrent replacement in {}",
+                    dir.path.join(name).display()
+                );
+            }
+            Ok(())
+        }
+        CommitChange::Create {
+            target,
+            name,
+            stage_name,
+            new_identity,
+        } => {
+            let dir = target_directory(output_root, goals_dir, *target)?;
+            dir.ensure_attached()?;
+            if dir.file_info_if_exists(name)?.is_none() {
+                return Ok(());
+            }
+            dir.rename_noreplace(name, stage, stage_name)?;
+            let staged = stage.file_info_if_exists(stage_name)?.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "published output disappeared during rollback: {}",
+                    dir.path.join(name).display()
+                )
+            })?;
+            if staged.identity != *new_identity {
+                // The path was replaced after publication. Restore that object
+                // rather than unlinking it as if it belonged to this export.
+                stage.rename_noreplace(stage_name, dir, name)?;
+            }
+            Ok(())
+        }
+        CommitChange::Delete {
+            target,
+            name,
+            backup_name,
+        } => {
+            let dir = target_directory(output_root, goals_dir, *target)?;
+            dir.ensure_attached()?;
+            if stage.file_info_if_exists(backup_name)?.is_some() {
+                stage.rename_noreplace(backup_name, dir, name)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn rollback_changes(
+    output_root: &SafeOutputDirectory,
+    goals_dir: Option<&SafeOutputDirectory>,
+    stage: &SafeOutputDirectory,
+    changes: &[CommitChange],
+) -> anyhow::Result<()> {
+    let mut failures = Vec::new();
+    for change in changes.iter().rev() {
+        if let Err(error) = rollback_one_change(output_root, goals_dir, stage, change) {
+            failures.push(format!("{error:#}"));
+        }
+    }
+    if !failures.is_empty() {
+        anyhow::bail!("{}", failures.join("; "));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_staged_file(
+    output_root: &SafeOutputDirectory,
+    goals_dir: Option<&SafeOutputDirectory>,
+    stage: &SafeOutputDirectory,
+    target: OutputTarget,
+    name: &str,
+    staged_name: &str,
+    new_identity: FileIdentity,
+    expected_existing: Option<FileIdentity>,
+    require_existing_if_expected: bool,
+    changes: &mut Vec<CommitChange>,
+) -> anyhow::Result<()> {
+    let dir = target_directory(output_root, goals_dir, target)?;
+    dir.ensure_attached()?;
+    if let Some(info) = dir.file_info_if_exists(name)? {
+        if !info.is_regular || expected_existing != Some(info.identity) {
+            anyhow::bail!(
+                "TPTP output changed while publishing: {}",
+                dir.path.join(name).display()
+            );
+        }
+        stage.exchange_files(staged_name, dir, name, stage)?;
+        changes.push(CommitChange::Replace {
+            target,
+            name: name.to_string(),
+            stage_name: staged_name.to_string(),
+            new_identity,
+        });
+        let moved = stage.file_info_if_exists(staged_name)?;
+        if moved.map(|moved_info| moved_info.identity) != Some(info.identity)
+            || moved.is_some_and(|moved_info| !moved_info.is_regular)
+        {
+            if rollback_one_change(
+                output_root,
+                goals_dir,
+                stage,
+                changes.last().expect("replace change was recorded"),
+            )
+            .is_ok()
+            {
+                changes.pop();
+            }
+            anyhow::bail!(
+                "TPTP output was replaced during publication and was not overwritten: {}",
+                dir.path.join(name).display()
+            );
+        }
+    } else {
+        if require_existing_if_expected && expected_existing.is_some() {
+            anyhow::bail!(
+                "TPTP output disappeared while publishing: {}",
+                dir.path.join(name).display()
+            );
+        }
+        stage.rename_noreplace(staged_name, dir, name)?;
+        changes.push(CommitChange::Create {
+            target,
+            name: name.to_string(),
+            stage_name: staged_name.to_string(),
+            new_identity,
+        });
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_delete_file(
+    output_root: &SafeOutputDirectory,
+    goals_dir: Option<&SafeOutputDirectory>,
+    stage: &SafeOutputDirectory,
+    target: OutputTarget,
+    name: &str,
+    backup_prefix: &str,
+    expected_identity: FileIdentity,
+    skip_if_changed: bool,
+    stage_entries: &mut std::collections::BTreeSet<String>,
+    changes: &mut Vec<CommitChange>,
+) -> anyhow::Result<()> {
+    let dir = target_directory(output_root, goals_dir, target)?;
+    dir.ensure_attached()?;
+    let Some(info) = dir.file_info_if_exists(name)? else {
+        if skip_if_changed {
+            return Ok(());
+        }
+        anyhow::bail!(
+            "TPTP output disappeared during removal: {}",
+            dir.path.join(name).display()
+        );
+    };
+    if !info.is_regular || info.identity != expected_identity {
+        if skip_if_changed {
+            return Ok(());
+        }
+        anyhow::bail!(
+            "TPTP output changed during removal: {}",
+            dir.path.join(name).display()
+        );
+    }
+    let backup_name = next_tptp_temp_name(backup_prefix);
+    dir.rename_noreplace(name, stage, &backup_name)?;
+    stage_entries.insert(backup_name.clone());
+    changes.push(CommitChange::Delete {
+        target,
+        name: name.to_string(),
+        backup_name: backup_name.clone(),
+    });
+    let moved = stage.file_info_if_exists(&backup_name)?;
+    let moved_identity = moved.map(|moved_info| moved_info.identity);
+    if moved_identity != Some(expected_identity)
+        || moved.is_some_and(|moved_info| !moved_info.is_regular)
+    {
+        match rollback_one_change(
+            output_root,
+            goals_dir,
+            stage,
+            changes.last().expect("delete change was recorded"),
+        ) {
+            Ok(()) => {
+                changes.pop();
+                stage_entries.remove(&backup_name);
+                anyhow::bail!(
+                    "TPTP output changed during removal and was restored: {}",
+                    dir.path.join(name).display()
+                );
+            }
+            Err(rollback_error) => {
+                anyhow::bail!(
+                    "TPTP output changed during removal; recovery needed at {}: {rollback_error:#}",
+                    stage.path.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cleanup_private_stage(
+    output_root: &SafeOutputDirectory,
+    stage_name: &str,
+    stage: &SafeOutputDirectory,
+    stage_identity: FileIdentity,
+    stage_entries: &std::collections::BTreeSet<String>,
+) -> anyhow::Result<()> {
+    for name in stage_entries {
+        stage.remove_file_if_exists(name)?;
+    }
+    output_root.remove_empty_subdirectory_if_identity_matches(stage_name, stage_identity)
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PublishHookPoint {
+    AfterGoalsCommit,
+    AfterRootArtifactCommit(usize),
+    BeforeManifestCommit,
+    AfterManifestCommit,
+}
+
+/// Stage every root and goal artifact, then publish them under one serialized
+/// transaction with LIFO rollback on synchronous failures. Existing outputs
+/// are swapped with staged files only after their expected identity matches;
+/// stale owned goal outputs are moved aside and verified before post-commit
+/// cleanup.
+///
+/// Residual threat model: this coordinates cooperating exporters via
+/// `.tptp-export.lock` and rolls back normal synchronous failures, but does not
+/// defeat arbitrary concurrent writers with direct write access to the output
+/// tree and does not provide power-loss crash atomicity across multiple renames.
+fn publish_outputs(
+    output_root: &SafeOutputDirectory,
+    create_goals_dir: bool,
+    previous: &PreviousGoalOutputs,
+    root_artifacts: &[OutputArtifact],
+    goal_artifacts: &[OutputArtifact],
+    new_manifest: Option<serde_json::Value>,
+) -> anyhow::Result<()> {
+    publish_outputs_with_hook(
+        output_root,
+        create_goals_dir,
+        previous,
+        root_artifacts,
+        goal_artifacts,
+        new_manifest,
+        |_| Ok(()),
+    )
+}
+
+fn publish_outputs_with_hook<F>(
+    output_root: &SafeOutputDirectory,
+    create_goals_dir: bool,
+    previous: &PreviousGoalOutputs,
+    root_artifacts: &[OutputArtifact],
+    goal_artifacts: &[OutputArtifact],
+    new_manifest: Option<serde_json::Value>,
+    mut hook: F,
+) -> anyhow::Result<()>
+where
+    F: FnMut(PublishHookPoint) -> anyhow::Result<()>,
+{
+    output_root.ensure_attached()?;
+    if !goal_artifacts.is_empty() && !create_goals_dir {
+        anyhow::bail!("TPTP goals directory was not requested");
+    }
+
+    let mut current_root_names = std::collections::BTreeSet::new();
+    for artifact in root_artifacts {
+        validate_output_component(&artifact.name)?;
+        if artifact.name == "goals"
+            || artifact.name == "goals.json"
+            || artifact.name == TPTP_EXPORT_LOCK_NAME
+        {
+            anyhow::bail!("reserved TPTP root output name: {:?}", artifact.name);
+        }
+        if !current_root_names.insert(artifact.name.clone()) {
+            anyhow::bail!(
+                "duplicate TPTP root output name in one export: {:?}",
+                artifact.name
+            );
+        }
+    }
+
+    let mut current_goal_names = std::collections::BTreeSet::new();
+    for artifact in goal_artifacts {
+        if !is_safe_goal_output_name(&artifact.name) {
+            anyhow::bail!("unsafe TPTP goal output name: {:?}", artifact.name);
+        }
+        if !current_goal_names.insert(artifact.name.clone()) {
+            anyhow::bail!("duplicate TPTP goal output name in one export");
+        }
+    }
+
+    // Preflight existing output entries before creating a stage directory or
+    // mutating any artifact.
+    let mut goals_dir = output_root.open_subdirectory("goals", false)?;
+
+    let mut expected_root_files = std::collections::BTreeMap::new();
+    for artifact in root_artifacts {
+        if let Some(info) = output_root.file_info_if_exists(&artifact.name)? {
+            if !info.is_regular {
+                anyhow::bail!(
+                    "TPTP output is not a regular file: {}",
+                    output_root.path.join(&artifact.name).display()
+                );
+            }
+            expected_root_files.insert(artifact.name.clone(), Some(info.identity));
+        } else {
+            expected_root_files.insert(artifact.name.clone(), None);
+        }
+    }
+
+    match output_root.file_info_if_exists("goals.json")? {
+        Some(info) => {
+            if !info.is_regular || previous.manifest_identity != Some(info.identity) {
+                anyhow::bail!(
+                    "refusing to replace a changed TPTP goals manifest: {}",
+                    output_root.path.join("goals.json").display()
+                );
+            }
+        }
+        None if previous.manifest_identity.is_some() => {
+            anyhow::bail!(
+                "refusing to continue after TPTP goals manifest disappeared: {}",
+                output_root.path.join("goals.json").display()
+            );
+        }
+        None => {}
+    }
+
+    if let Some(goals_dir_ref) = goals_dir.as_ref() {
+        goals_dir_ref.ensure_attached()?;
+        for artifact in goal_artifacts {
+            let expected = previous.files.get(&artifact.name).copied();
+            if let Some(info) = goals_dir_ref.file_info_if_exists(&artifact.name)? {
+                if !info.is_regular || expected != Some(info.identity) {
+                    anyhow::bail!(
+                        "refusing to replace an unowned or changed TPTP goal output: {}",
+                        goals_dir_ref.path.join(&artifact.name).display()
+                    );
+                }
+            }
+        }
+    }
+
+    let (stage_name, stage, stage_identity) = output_root.create_private_subdirectory()?;
+    let mut stage_entries = std::collections::BTreeSet::new();
+    let mut changes = Vec::new();
+    let mut created_goals_dir: Option<FileIdentity> = None;
+
+    let result = (|| -> anyhow::Result<()> {
+        let mut staged_root_artifacts = Vec::with_capacity(root_artifacts.len());
+        for artifact in root_artifacts {
+            let staged_name = next_tptp_temp_name(".tptp-root-");
+            let identity = stage.write_new_file(&staged_name, &artifact.contents)?;
+            stage_entries.insert(staged_name.clone());
+            staged_root_artifacts.push((artifact.name.clone(), staged_name, identity));
+        }
+
+        let mut staged_goal_artifacts = Vec::with_capacity(goal_artifacts.len());
+        let mut owned_outputs = serde_json::Map::new();
+        for artifact in goal_artifacts {
+            let staged_name = next_tptp_temp_name(".tptp-artifact-");
+            let identity = stage.write_new_file(&staged_name, &artifact.contents)?;
+            stage_entries.insert(staged_name.clone());
+            owned_outputs.insert(artifact.name.clone(), identity.to_manifest_json());
+            staged_goal_artifacts.push((artifact.name.clone(), staged_name, identity));
+        }
+
+        let staged_manifest = if let Some(mut manifest) = new_manifest {
+            let object = manifest
+                .as_object_mut()
+                .ok_or_else(|| anyhow::anyhow!("new TPTP goals manifest is not an object"))?;
+            object.insert(
+                "owned_outputs".to_string(),
+                serde_json::Value::Object(owned_outputs),
+            );
+            let bytes = serde_json::to_vec_pretty(&manifest)?;
+            let staged_name = next_tptp_temp_name(".tptp-manifest-");
+            let identity = stage.write_new_file(&staged_name, &bytes)?;
+            stage_entries.insert(staged_name.clone());
+            Some((staged_name, identity))
+        } else {
+            None
+        };
+
+        if create_goals_dir && goals_dir.is_none() {
+            let (dir, identity) = output_root.create_new_subdirectory("goals")?;
+            created_goals_dir = Some(identity);
+            goals_dir = Some(dir);
+        }
+
+        if let Some(goals_dir_ref) = goals_dir.as_ref() {
+            // Move stale owned goal entries into the private stage directory.
+            // Verify the moved inode there before leaving it for post-commit cleanup.
+            for (name, expected) in &previous.files {
+                if current_goal_names.contains(name) {
+                    continue;
+                }
+                commit_delete_file(
+                    output_root,
+                    Some(goals_dir_ref),
+                    &stage,
+                    OutputTarget::Goals,
+                    name,
+                    ".tptp-old-goal-",
+                    *expected,
+                    true,
+                    &mut stage_entries,
+                    &mut changes,
+                )?;
+            }
+
+            for (name, staged_name, new_identity) in &staged_goal_artifacts {
+                let expected = previous.files.get(name).copied();
+                commit_staged_file(
+                    output_root,
+                    Some(goals_dir_ref),
+                    &stage,
+                    OutputTarget::Goals,
+                    name,
+                    staged_name,
+                    *new_identity,
+                    expected,
+                    false,
+                    &mut changes,
+                )?;
+            }
+        }
+        hook(PublishHookPoint::AfterGoalsCommit)?;
+
+        for (index, (name, staged_name, new_identity)) in
+            staged_root_artifacts.iter().enumerate()
+        {
+            let expected = expected_root_files.get(name).copied().flatten();
+            commit_staged_file(
+                output_root,
+                goals_dir.as_ref(),
+                &stage,
+                OutputTarget::Root,
+                name,
+                staged_name,
+                *new_identity,
+                expected,
+                true,
+                &mut changes,
+            )?;
+            hook(PublishHookPoint::AfterRootArtifactCommit(index))?;
+        }
+
+        hook(PublishHookPoint::BeforeManifestCommit)?;
+        let expected_manifest_identity = staged_manifest.as_ref().map(|(_, identity)| *identity);
+        match staged_manifest {
+            Some((staged_name, new_identity)) => {
+                commit_staged_file(
+                    output_root,
+                    goals_dir.as_ref(),
+                    &stage,
+                    OutputTarget::Root,
+                    "goals.json",
+                    &staged_name,
+                    new_identity,
+                    previous.manifest_identity,
+                    true,
+                    &mut changes,
+                )?;
+            }
+            None => {
+                if let Some(expected_manifest_id) = previous.manifest_identity {
+                    commit_delete_file(
+                        output_root,
+                        goals_dir.as_ref(),
+                        &stage,
+                        OutputTarget::Root,
+                        "goals.json",
+                        ".tptp-old-manifest-",
+                        expected_manifest_id,
+                        false,
+                        &mut stage_entries,
+                        &mut changes,
+                    )?;
+                } else if output_root.file_info_if_exists("goals.json")?.is_some() {
+                    anyhow::bail!("unexpected TPTP goals manifest appeared during export");
+                }
+            }
+        }
+
+        output_root.ensure_attached()?;
+        for (name, _, expected) in &staged_root_artifacts {
+            if output_root
+                .file_info_if_exists(name)?
+                .map(|info| (info.identity, info.is_regular))
+                != Some((*expected, true))
+            {
+                anyhow::bail!(
+                    "TPTP root output changed before export completed: {}",
+                    output_root.path.join(name).display()
+                );
+            }
+        }
+        if let Some(goals_dir_ref) = goals_dir.as_ref() {
+            goals_dir_ref.ensure_attached()?;
+            for (name, _, expected) in &staged_goal_artifacts {
+                if goals_dir_ref
+                    .file_info_if_exists(name)?
+                    .map(|info| (info.identity, info.is_regular))
+                    != Some((*expected, true))
+                {
+                    anyhow::bail!(
+                        "TPTP goal output changed before manifest publication: {}",
+                        goals_dir_ref.path.join(name).display()
+                    );
+                }
+            }
+        }
+        match expected_manifest_identity {
+            Some(expected)
+                if output_root
+                    .file_info_if_exists("goals.json")?
+                    .map(|info| (info.identity, info.is_regular))
+                    != Some((expected, true)) =>
+            {
+                anyhow::bail!("TPTP goals manifest changed before export completed");
+            }
+            None if output_root.file_info_if_exists("goals.json")?.is_some() => {
+                anyhow::bail!("unexpected TPTP goals manifest appeared during export");
+            }
+            _ => {}
+        }
+
+        if let Some(goals_dir_ref) = goals_dir.as_ref() {
+            goals_dir_ref.ensure_attached()?;
+        }
+        output_root.ensure_attached()?;
+        Ok(())
+    })();
+
+    match result {
+        Ok(()) => {
+            if let Err(hook_err) = hook(PublishHookPoint::AfterManifestCommit) {
+                tracing::warn!(
+                    stage = %stage.path.display(),
+                    error = %format!("{hook_err:#}"),
+                    "TPTP outputs were committed, but post-manifest hook reported an issue"
+                );
+            }
+            if let Err(error) = cleanup_private_stage(
+                output_root,
+                &stage_name,
+                &stage,
+                stage_identity,
+                &stage_entries,
+            ) {
+                tracing::warn!(
+                    stage = %stage.path.display(),
+                    error = %format!("{error:#}"),
+                    "TPTP outputs were committed, but stage cleanup failed"
+                );
+            }
+            Ok(())
+        }
+        Err(error) => match rollback_changes(output_root, goals_dir.as_ref(), &stage, &changes) {
+            Ok(()) => {
+                drop(goals_dir);
+                let mut cleanup_errors = Vec::new();
+                if let Some(goals_dir_identity) = created_goals_dir {
+                    if let Err(dir_error) = output_root
+                        .remove_empty_subdirectory_if_identity_matches("goals", goals_dir_identity)
+                    {
+                        cleanup_errors.push(format!("goals directory cleanup failed: {dir_error:#}"));
+                    }
+                }
+                if let Err(stage_error) = cleanup_private_stage(
+                    output_root,
+                    &stage_name,
+                    &stage,
+                    stage_identity,
+                    &stage_entries,
+                ) {
+                    cleanup_errors.push(format!(
+                        "stage cleanup failed at {}: {stage_error:#}",
+                        stage.path.display()
+                    ));
+                }
+                if !cleanup_errors.is_empty() {
+                    return Err(anyhow::anyhow!(
+                        "TPTP export failed and rolled back: {error:#}; {}",
+                        cleanup_errors.join("; ")
+                    ));
+                }
+                Err(error)
+            }
+            Err(rollback_error) => Err(anyhow::anyhow!(
+                "TPTP export failed: {error:#}; rollback was incomplete: {rollback_error:#}; recovery data preserved at {}",
+                stage.path.display()
+            )),
+        },
+    }
+}
+
+#[cfg(test)]
+mod safe_output_tests {
+    use super::{
+        FileIdentity, OutputArtifact, PreviousGoalOutputs, PublishHookPoint, SafeOutputDirectory,
+        TPTP_EXPORT_LOCK_NAME, publish_outputs, publish_outputs_with_hook, read_previous_goal_outputs,
+    };
+
+    #[cfg(unix)]
+    #[test]
+    fn opened_goals_directory_is_rejected_after_being_moved_outside_root() {
+        let temp = tempfile::tempdir().expect("temporary root");
+        let output_root_path = temp.path().join("output");
+        std::fs::create_dir(&output_root_path).expect("output root");
+        let root = SafeOutputDirectory::open_root(&output_root_path).expect("open root");
+        let goals = root
+            .open_subdirectory("goals", true)
+            .expect("create goals directory")
+            .expect("goals directory handle");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir(&outside).expect("outside directory");
+        std::fs::write(outside.join("sentinel"), "unchanged").expect("sentinel");
+        let detached_goals = outside.join("goals");
+        std::fs::rename(output_root_path.join("goals"), &detached_goals)
+            .expect("move goals outside output root");
+
+        let result = goals.write_file("goal_00000.p", b"must not be written", false);
+
+        assert!(result.is_err(), "a detached goals handle must fail closed");
+        assert_eq!(
+            std::fs::read_to_string(outside.join("sentinel")).unwrap(),
+            "unchanged"
+        );
+        assert!(
+            !detached_goals.join("goal_00000.p").exists(),
+            "a moved goals directory must not receive new outputs"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_lock_uses_nofollow_lockfile_and_blocks_contenders() {
+        use std::os::fd::AsRawFd;
+
+        let temp = tempfile::tempdir().expect("temporary root");
+        let output_root_path = temp.path().join("output");
+        std::fs::create_dir(&output_root_path).expect("output root");
+        let root = SafeOutputDirectory::open_root(&output_root_path).expect("open root");
+        let lock = root.acquire_export_lock().expect("acquire lockfile");
+        let lock_path = output_root_path.join(TPTP_EXPORT_LOCK_NAME);
+        assert!(lock_path.is_file(), "lockfile should exist as a regular file");
+
+        let contender_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .expect("open contender lockfile");
+        let contender =
+            unsafe { libc::flock(contender_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(contender, -1, "held lockfile must block contenders");
+        let err = std::io::Error::last_os_error();
+        let raw = err.raw_os_error();
+        assert!(
+            raw == Some(libc::EWOULDBLOCK) || raw == Some(libc::EAGAIN),
+            "expected EWOULDBLOCK/EAGAIN, got {err:?}"
+        );
+
+        drop(lock);
+        let acquired =
+            unsafe { libc::flock(contender_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(acquired, 0, "dropping ExportLockGuard must release lockfile");
+        drop(contender_file);
+
+        // Symlinked lockfile must be refused.
+        std::fs::remove_file(&lock_path).expect("remove regular lockfile");
+        let outside = temp.path().join("outside-lock");
+        std::fs::write(&outside, "external").expect("external lock target");
+        std::os::unix::fs::symlink(&outside, &lock_path).expect("symlink lockfile");
+        assert!(
+            root.acquire_export_lock().is_err(),
+            "symlinked lockfile must be refused"
+        );
+    }
+
+    #[test]
+    fn empty_legacy_manifest_is_accepted_and_partial_ownership_is_refused() {
+        let temp = tempfile::tempdir().expect("temporary root");
+        let output_root_path = temp.path().join("output");
+        std::fs::create_dir(&output_root_path).expect("output root");
+        let root = SafeOutputDirectory::open_root(&output_root_path).expect("open root");
+
+        std::fs::write(
+            output_root_path.join("goals.json"),
+            r#"{"goals":[],"not_asked":[]}"#,
+        )
+        .expect("empty legacy manifest");
+        let previous = read_previous_goal_outputs(&root).expect("empty legacy manifest is safe");
+        assert!(previous.files.is_empty());
+        assert!(previous.manifest_identity.is_some());
+
+        std::fs::write(
+            output_root_path.join("goals.json"),
+            r#"{"goals":[{"file":"goal_00000.p","checker_problem_file":"goal_00000.problem.tsv"}],"owned_outputs":{"goal_00000.p":{"device":1,"inode":2}}}"#,
+        )
+        .expect("partial ownership manifest");
+        let err = read_previous_goal_outputs(&root)
+            .expect_err("incomplete owned_outputs must be refused");
+        assert!(
+            err.to_string().contains("fresh output directory"),
+            "error should guide caller to a fresh output directory: {err:#}"
+        );
+    }
+
+    #[test]
+    fn mid_commit_root_failure_rolls_back_both_goal_and_root_outputs() {
+        let temp = tempfile::tempdir().expect("temporary root");
+        let output_root_path = temp.path().join("output");
+        std::fs::create_dir(&output_root_path).expect("output root");
+        let root = SafeOutputDirectory::open_root(&output_root_path).expect("open root");
+
+        let initial_root = vec![
+            OutputArtifact {
+                name: "ontology.p".to_string(),
+                contents: b"old ontology".to_vec(),
+            },
+            OutputArtifact {
+                name: "problem.tsv".to_string(),
+                contents: b"old problem".to_vec(),
+            },
+        ];
+        let initial_goals = vec![
+            OutputArtifact {
+                name: "goal_00000.p".to_string(),
+                contents: b"old goal".to_vec(),
+            },
+            OutputArtifact {
+                name: "goal_00000.problem.tsv".to_string(),
+                contents: b"old checker".to_vec(),
+            },
+        ];
+        let initial_manifest = serde_json::json!({
+            "goals": [{
+                "file": "goal_00000.p",
+                "checker_problem_file": "goal_00000.problem.tsv",
+            }],
+            "not_asked": [],
+        });
+        publish_outputs(
+            &root,
+            true,
+            &PreviousGoalOutputs::default(),
+            &initial_root,
+            &initial_goals,
+            Some(initial_manifest),
+        )
+        .expect("initial publish");
+
+        let tracked_paths = [
+            output_root_path.join("ontology.p"),
+            output_root_path.join("problem.tsv"),
+            output_root_path.join("goals/goal_00000.p"),
+            output_root_path.join("goals/goal_00000.problem.tsv"),
+            output_root_path.join("goals.json"),
+        ];
+        let before: Vec<(Vec<u8>, FileIdentity)> = tracked_paths
+            .iter()
+            .map(|p| {
+                (
+                    std::fs::read(p).expect("read prior file"),
+                    root_path_identity(p),
+                )
+            })
+            .collect();
+
+        let previous = read_previous_goal_outputs(&root).expect("read previous manifest");
+        let next_root = vec![
+            OutputArtifact {
+                name: "ontology.in".to_string(),
+                contents: b"new ontology".to_vec(),
+            },
+            OutputArtifact {
+                name: "problem.tsv".to_string(),
+                contents: b"new problem".to_vec(),
+            },
+            OutputArtifact {
+                name: "symbols.tsv".to_string(),
+                contents: b"new symbols".to_vec(),
+            },
+        ];
+        let next_goals = vec![
+            OutputArtifact {
+                name: "goal_00000.in".to_string(),
+                contents: b"new goal".to_vec(),
+            },
+            OutputArtifact {
+                name: "goal_00000.problem.tsv".to_string(),
+                contents: b"new checker".to_vec(),
+            },
+            OutputArtifact {
+                name: "goal_00000.symbols.tsv".to_string(),
+                contents: b"new goal symbols".to_vec(),
+            },
+        ];
+        let next_manifest = serde_json::json!({
+            "goals": [{
+                "file": "goal_00000.in",
+                "checker_problem_file": "goal_00000.problem.tsv",
+                "symbols_file": "goal_00000.symbols.tsv",
+            }],
+            "not_asked": [],
+        });
+
+        let result = publish_outputs_with_hook(
+            &root,
+            true,
+            &previous,
+            &next_root,
+            &next_goals,
+            Some(next_manifest),
+            |point| {
+                if point == PublishHookPoint::AfterRootArtifactCommit(1) {
+                    anyhow::bail!("injected failure after committing ontology.in and problem.tsv");
+                }
+                Ok(())
+            },
+        );
+        assert!(result.is_err(), "injected mid-root failure must return Err");
+
+        for (path, (expected_bytes, expected_id)) in tracked_paths.iter().zip(&before) {
+            assert_eq!(
+                &std::fs::read(path).expect("restored file"),
+                expected_bytes,
+                "bytes must be restored for {}",
+                path.display()
+            );
+            assert_eq!(
+                root_path_identity(path),
+                *expected_id,
+                "identity must be restored for {}",
+                path.display()
+            );
+        }
+        assert!(!output_root_path.join("ontology.in").exists());
+        assert!(!output_root_path.join("symbols.tsv").exists());
+        assert!(!output_root_path.join("goals/goal_00000.in").exists());
+        assert!(!output_root_path.join("goals/goal_00000.symbols.tsv").exists());
+        assert!(
+            std::fs::read_dir(&output_root_path)
+                .expect("read output root")
+                .filter_map(Result::ok)
+                .all(|entry| !entry.file_name().to_string_lossy().starts_with(".tptp-stage-")),
+            "stage directory must be cleaned up after rollback"
+        );
+    }
+
+    fn root_path_identity(path: &std::path::Path) -> FileIdentity {
+        #[cfg(unix)]
+        {
+            FileIdentity::from_metadata(&std::fs::metadata(path).expect("metadata"))
+        }
+        #[cfg(not(unix))]
+        {
+            FileIdentity::from_path(path).expect("content hash")
+        }
+    }
+
+    #[test]
+    fn mid_commit_manifest_failure_rolls_back_root_outputs_and_new_goals_dir() {
+        let temp = tempfile::tempdir().expect("temporary root");
+        let output_root_path = temp.path().join("output");
+        std::fs::create_dir(&output_root_path).expect("output root");
+        let root = SafeOutputDirectory::open_root(&output_root_path).expect("open root");
+
+        let initial_root = vec![
+            OutputArtifact {
+                name: "ontology.p".to_string(),
+                contents: b"old ontology".to_vec(),
+            },
+            OutputArtifact {
+                name: "problem.tsv".to_string(),
+                contents: b"old problem".to_vec(),
+            },
+        ];
+        publish_outputs(
+            &root,
+            false,
+            &PreviousGoalOutputs::default(),
+            &initial_root,
+            &[],
+            None,
+        )
+        .expect("initial root-only publish");
+        assert!(!output_root_path.join("goals").exists());
+
+        let old_problem_id = root_path_identity(&output_root_path.join("problem.tsv"));
+
+        let next_root = vec![
+            OutputArtifact {
+                name: "ontology.in".to_string(),
+                contents: b"new ontology".to_vec(),
+            },
+            OutputArtifact {
+                name: "problem.tsv".to_string(),
+                contents: b"new problem".to_vec(),
+            },
+        ];
+        let next_goals = vec![
+            OutputArtifact {
+                name: "goal_00000.in".to_string(),
+                contents: b"new goal".to_vec(),
+            },
+            OutputArtifact {
+                name: "goal_00000.problem.tsv".to_string(),
+                contents: b"new checker".to_vec(),
+            },
+        ];
+        let next_manifest = serde_json::json!({
+            "goals": [{
+                "file": "goal_00000.in",
+                "checker_problem_file": "goal_00000.problem.tsv",
+            }],
+            "not_asked": [],
+        });
+
+        let result = publish_outputs_with_hook(
+            &root,
+            true,
+            &PreviousGoalOutputs::default(),
+            &next_root,
+            &next_goals,
+            Some(next_manifest),
+            |point| {
+                if point == PublishHookPoint::BeforeManifestCommit {
+                    anyhow::bail!("injected pre-manifest failure");
+                }
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read(output_root_path.join("ontology.p")).unwrap(),
+            b"old ontology"
+        );
+        assert_eq!(
+            std::fs::read(output_root_path.join("problem.tsv")).unwrap(),
+            b"old problem"
+        );
+        assert_eq!(
+            root_path_identity(&output_root_path.join("problem.tsv")),
+            old_problem_id
+        );
+        assert!(!output_root_path.join("ontology.in").exists());
+        assert!(!output_root_path.join("goals.json").exists());
+        assert!(!output_root_path.join("goals").exists());
+        assert!(
+            std::fs::read_dir(&output_root_path)
+                .expect("read output root")
+                .filter_map(Result::ok)
+                .all(|entry| !entry.file_name().to_string_lossy().starts_with(".tptp-stage-")),
+            "stage directory must be cleaned up after rollback"
+        );
+    }
+
+    #[test]
+    fn stage_cleanup_failure_after_manifest_publication_succeeds_with_published_outputs_intact() {
+        let temp = tempfile::tempdir().expect("temporary root");
+        let output_root_path = temp.path().join("output");
+        std::fs::create_dir(&output_root_path).expect("output root");
+        let root = SafeOutputDirectory::open_root(&output_root_path).expect("open root");
+
+        let root_artifacts = vec![
+            OutputArtifact {
+                name: "ontology.p".to_string(),
+                contents: b"published ontology".to_vec(),
+            },
+            OutputArtifact {
+                name: "problem.tsv".to_string(),
+                contents: b"published problem".to_vec(),
+            },
+        ];
+        let goal_artifacts = vec![
+            OutputArtifact {
+                name: "goal_00000.p".to_string(),
+                contents: b"published goal".to_vec(),
+            },
+            OutputArtifact {
+                name: "goal_00000.problem.tsv".to_string(),
+                contents: b"published checker".to_vec(),
+            },
+        ];
+        let manifest = serde_json::json!({
+            "goals": [{
+                "file": "goal_00000.p",
+                "checker_problem_file": "goal_00000.problem.tsv",
+            }],
+            "not_asked": [],
+        });
+
+        let result = publish_outputs_with_hook(
+            &root,
+            true,
+            &PreviousGoalOutputs::default(),
+            &root_artifacts,
+            &goal_artifacts,
+            Some(manifest),
+            |point| {
+                if point == PublishHookPoint::AfterManifestCommit {
+                    // Force stage rmdir failure even when running as root.
+                    let stage_dir = std::fs::read_dir(&output_root_path)
+                        .expect("read output root")
+                        .filter_map(Result::ok)
+                        .find(|entry| {
+                            entry
+                                .file_name()
+                                .to_string_lossy()
+                                .starts_with(".tptp-stage-")
+                        })
+                        .expect("stage directory present before cleanup")
+                        .path();
+                    std::fs::create_dir(stage_dir.join("undeletable-dir"))
+                        .expect("create undeletable subdir");
+                }
+                Ok(())
+            },
+        );
+        assert!(
+            result.is_ok(),
+            "post-manifest stage cleanup failure must warn, not fail an already-published export: {result:?}"
+        );
+        assert_eq!(
+            std::fs::read(output_root_path.join("ontology.p")).unwrap(),
+            b"published ontology"
+        );
+        assert_eq!(
+            std::fs::read(output_root_path.join("problem.tsv")).unwrap(),
+            b"published problem"
+        );
+        assert_eq!(
+            std::fs::read(output_root_path.join("goals/goal_00000.p")).unwrap(),
+            b"published goal"
+        );
+        assert_eq!(
+            std::fs::read(output_root_path.join("goals/goal_00000.problem.tsv")).unwrap(),
+            b"published checker"
+        );
+        assert!(output_root_path.join("goals.json").is_file());
     }
 }
