@@ -178,9 +178,6 @@ def observe(client, manifest, now):
               'optional': optional}
     if manifest is not None:
         result['export'] = export_info(manifest)
-    image = caps.get('backend_image_id', '')
-    if inventory_matches and isinstance(image, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', image):
-        result['image_id'] = image
     return result
 
 

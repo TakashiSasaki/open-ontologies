@@ -98,6 +98,7 @@ class SiteInfoTests(unittest.TestCase):
     def test_allowlists_readonly_calls_and_no_runtime_fields(self):
         result = self.publish()
         self.assertEqual(result['check'], 'ok')
+        self.assertNotIn('image_id', result)
         self.assertEqual(result['metrics'], {'tools': 2, 'read_only': 1, 'triples_loaded': 42})
         self.assertEqual(result['profiles']['core']['endpoint'], '/mcp/core')
         self.assertEqual(result['export']['quads'], 40)
@@ -133,7 +134,7 @@ class SiteInfoTests(unittest.TestCase):
         self.output.write_text('invalid previous JSON')
         self.assertEqual(self.publish(LATER)['check'], 'failed')
 
-    def test_mismatched_image_inventory_is_not_advertised_as_current(self):
+    def test_mismatched_native_inventory_is_not_advertised_as_current(self):
         self.client.cap_native = '2.1.0+local.111111111111'
         result = self.publish()
         self.assertEqual(result['check'], 'ok')

@@ -100,7 +100,7 @@ is tracked in the adapter plan. See its `docs/PUBLIC-WEB.md` for the exact contr
 `scripts/update_site_info.py` uses only loopback discovery, tool lists and
 `onto_status`. It bounds response sizes, pagination and timeouts. It selects
 public fields explicitly: component versions, counts, tool names/read-only hints,
-profile membership, dated optional-dependency states, and image ID.
+profile membership and dated optional-dependency states.
 It does not copy raw runtime configuration, tool descriptions/schemas, credentials,
 server paths, tunnel IDs or full status responses into the website.
 

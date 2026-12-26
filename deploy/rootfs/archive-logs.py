@@ -74,7 +74,7 @@ def collect_journal(state):
     if state.get('journal_cursor'):
         command += ['--after-cursor=' + state['journal_cursor']]
     command += ['_SYSTEMD_UNIT=mcp-compat-proxy.service', '+',
-                '_SYSTEMD_UNIT=open-ontologies-mcp-adapter.service', '+',
+                '_SYSTEMD_UNIT=open-ontologies.service', '+',
                 '_SYSTEMD_UNIT=open-ontologies-web.service', '+',
                 '_SYSTEMD_UNIT=openai-mcp-tunnel.service', '+',
                 '_SYSTEMD_USER_UNIT=caddy.service']
@@ -98,32 +98,6 @@ def collect_journal(state):
         command = [part for part in command if not part.startswith('--after-cursor=')]
         count = append_records(ROOT, 'journal', records())
     state['journal_cursor'] = last_cursor
-    return count
-
-
-def collect_backend(state):
-    identity = subprocess.check_output(
-        ['docker', 'inspect', '--format', '{{.Id}}', 'open-ontologies'],
-        stderr=subprocess.PIPE, timeout=15, text=True).strip()
-    cutoff = now() - dt.timedelta(seconds=2)
-    command = ['docker', 'logs', '--timestamps', '--until=' + cutoff.isoformat()]
-    previous = state.get('docker', {})
-    if previous.get('id') == identity:
-        since = dt.datetime.fromisoformat(previous['until']) - dt.timedelta(seconds=5)
-        command += ['--since=' + since.isoformat()]
-    command += [identity]
-    # Docker logs sends container stderr to the CLI's stderr. Merge both streams
-    # into the archive, but do not use command_records (which captures errors).
-    with tempfile.TemporaryFile(dir=ROOT) as output:
-        result = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT,
-                                timeout=90, check=False)
-        if result.returncode:
-            raise RuntimeError(f'docker logs failed ({result.returncode})')
-        output.seek(0)
-        count = append_records(ROOT, 'backend', (
-            {'container_id': identity, 'line': raw.decode('utf-8', errors='replace').rstrip('\n')}
-            for raw in output))
-    state['docker'] = {'id': identity, 'until': cutoff.isoformat()}
     return count
 
 
@@ -166,9 +140,12 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state_path = ROOT / 'state.json'
         state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        sources = {'journal': collect_journal, 'caddy-access': collect_access}
+        # Retain only the checkpoints belonging to active sources.
+        state = {k: state[k] for k in ('journal_cursor', 'access_offsets', 'last_success') if k in state}
+        state['last_success'] = {k: v for k, v in state.get('last_success', {}).items() if k in sources}
         errors = []
-        for name, collect in [('journal', collect_journal), ('backend', collect_backend),
-                              ('caddy-access', collect_access)]:
+        for name, collect in sources.items():
             # Only commit a source checkpoint after its archive has been fsynced.
             candidate = json.loads(json.dumps(state))
             try:

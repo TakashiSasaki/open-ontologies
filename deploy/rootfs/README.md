@@ -52,3 +52,7 @@ archive path and existing root-side Caddy log directory. Keep the original unit
 and archive for rollback. Start the oneshot and verify its generated
 `status.json`, then re-enable the existing timer. Routine updates retain the
 root-side state and do not run the migration again.
+
+The collector reads the native engine, public API, proxy, tunnel and Caddy
+journals together, plus the Caddy access logs. Its only active checkpoints
+are the journal cursor and access offsets. Historical archives remain intact.
