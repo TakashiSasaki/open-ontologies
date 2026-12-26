@@ -50,6 +50,14 @@
     return tail || iri;
   }
 
+  function save(name,type,content) {
+    const a = element("a","");
+    a.href = URL.createObjectURL(new Blob([content],{type}));
+    a.download = name;
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  }
+
   if ($("catalog-search")) {
     const pageSize = 10;
     const selector = $("catalog-graph");
@@ -68,10 +76,139 @@
       a.href = exploreURL({ graph, ...params });
       return a;
     }
-    function renderVocabulary() {
+    const label = g => g.label || shortName(g.namespace);
+    const score = (g, key) => key === "total" ? g.classes + g.properties : g[key];
+    const sortBy = key => (a, b) => key === "name"
+      ? label(a).localeCompare(label(b), "ja") : score(b, key) - score(a, key);
+    function groups() {
       const query = filter.value.trim().toLowerCase();
-      const matching = snapshot.vocabularies.filter(({ namespace, label }) =>
-        `${label || ""} ${shortName(namespace)} ${namespace} ${vocabularyAliases.get(namespace) || ""}`.toLowerCase().includes(query));
+      return snapshot.vocabularies.filter(g => {
+        const facet = g.classes && g.properties ? "both" : g.classes ? "classes" : "properties";
+        return ($("facet").value === "all" || facet === $("facet").value) &&
+          [label(g), shortName(g.namespace), g.namespace, vocabularyAliases.get(g.namespace)]
+            .join(" ").toLowerCase().includes(query);
+      }).sort(sortBy($("order").value));
+    }
+    function declarations() {
+      const query = $("ontology-filter").value.trim().toLowerCase();
+      const version = $("versions").value;
+      return snapshot.ontologies.filter(o =>
+        (version === "all" || (version === "yes") === Boolean(o.version_iris?.length)) &&
+        [o.label, shortName(o.id), o.id, ...(o.version_iris || [])].join(" ").toLowerCase().includes(query));
+    }
+    function ranking() {
+      if (!snapshot) return;
+      const key = $("rank-kind").value;
+      const top = [...snapshot.vocabularies].sort(sortBy(key)).filter(g => score(g,key)).slice(0,5);
+      $("ranking").replaceChildren(...top.map(g => {
+        const count = score(g,key);
+        const a = link("", { namespace:g.namespace, kind:({classes:"class",properties:"property"})[key] || "all" });
+        const bar = document.createElement("progress");
+        bar.max = Math.log10(score(top[0],key)+1);
+        bar.value = Math.log10(count+1);
+        bar.setAttribute("aria-hidden","true");
+        const name = shortName(g.namespace);
+        a.title = label(g) + " · " + g.namespace;
+        a.append(element("span",name),bar,element("b",count.toLocaleString("ja-JP")));
+        return a;
+      }));
+      if (!top.length) $("ranking").textContent = "該当する宣言はありません。";
+    }
+    let baseline;
+    const metrics = ["triples","classes","properties"];
+    function compare() {
+      if (!baseline || !snapshot) return;
+      const out = $("comparison");
+      if (baseline.graph !== graph || [snapshot,baseline].some(x => x.vocabularies_truncated || x.ontologies_truncated)) {
+        out.textContent = "同じグラフで、一覧が省略されていない集計を選んでください。";
+        return;
+      }
+      const delta = n => n.toLocaleString("ja-JP",{signDisplay:"exceptZero"});
+      out.replaceChildren(element("p", "比較元 " + timestamp(baseline.observed_at) + " → 表示値"));
+      const titles = ["トリプル","クラス","プロパティ"];
+      out.append(element("strong",metrics.map((k,i) => titles[i] + " " + delta(snapshot[k]-baseline[k])).join(" · ")));
+      const changes = element("ul","");
+      for (const [field,key] of [["vocabularies","namespace"],["ontologies","id"]]) {
+        const old = new Map(baseline[field].map(x => [x[key],x]));
+        for (const x of snapshot[field]) {
+          const before = old.get(x[key]);
+          let note = "";
+          if (!before) note = "追加";
+          else if (key === "namespace") {
+            if (x.classes !== before.classes || x.properties !== before.properties)
+              note = "クラス " + delta(x.classes-before.classes) + " / プロパティ " + delta(x.properties-before.properties);
+          } else if (JSON.stringify([...(x.version_iris || [])].sort()) !== JSON.stringify([...(before.version_iris || [])].sort())) note = "版 IRI 変更";
+          if (note) changes.append(element("li",note + " · " + x[key]));
+          old.delete(x[key]);
+        }
+        for (const id of old.keys()) changes.append(element("li","削除 · " + id));
+      }
+      out.append(changes.childElementCount ? changes : element("p","語彙別件数・宣言 IRI・版 IRI に変更はありません。"));
+    }
+    $("baseline").onchange = async event => {
+      const input = event.target, file = input.files[0];
+      baseline = undefined;
+      $("comparison").replaceChildren();
+      if (!file) return;
+      try {
+        if (file.size > 2097152) throw Error();
+        const data = JSON.parse(await file.text());
+        if (file !== input.files[0]) return;
+        const valid = n => Number.isSafeInteger(n) && n >= 0;
+        if (!Number.isFinite(Date.parse(data.observed_at)) || !metrics.every(k => valid(data[k])) ||
+            !Array.isArray(data.vocabularies) || data.vocabularies.length > 100 ||
+            !data.vocabularies.every(g => typeof g.namespace === "string" && valid(g.classes) && valid(g.properties)) ||
+            !Array.isArray(data.ontologies) || data.ontologies.length > 50 ||
+            !data.ontologies.every(o => typeof o.id === "string" && (!o.version_iris ||
+              (Array.isArray(o.version_iris) && o.version_iris.every(v => typeof v === "string"))))) throw Error();
+        baseline = data;
+        compare();
+      } catch {
+        baseline = undefined;
+        $("comparison").textContent = "集計 JSON の形式とサイズを確認してください。";
+      }
+    };
+    function dashboard() {
+      const {classes,properties,vocabularies,ontologies,vocabularies_truncated:vt,ontologies_truncated:ot} = snapshot;
+      const sum = classes + properties, share = sum ? classes*100/sum : 0;
+      $("catalog-groups").textContent = vocabularies.length + (vt ? "+" : "");
+      $("catalog-declarations").textContent = ontologies.length + (ot ? "+" : "");
+      $("limits").hidden = !(vt || ot);
+      $("limits").textContent = (vt ? "語彙は上位100件です。宣言数と構成比は取得分のみです。" : "") +
+        (ot ? "オントロジーは先頭50件です。" : "") + "出力と点検も取得分に限ります。";
+      $("total").textContent = sum.toLocaleString("ja-JP");
+      $("total").parentElement.classList.toggle("empty", !sum);
+      $("arc").setAttribute("stroke-dasharray",share + " 100");
+      for (const kind of ["class","property"]) {
+        const a = $(kind+"-share");
+        a.href = exploreURL({graph,kind});
+        a.querySelector("b").textContent = sum ? (kind === "class" ? share : 100-share).toFixed(1)+"%" : "—";
+      }
+      $("coverage").textContent = "版 IRI あり " + ontologies.filter(o=>o.version_iris?.length).length +
+        " / " + ontologies.length + " 宣言 · クラスとプロパティの両方を含む語彙 " +
+        vocabularies.filter(g=>g.classes && g.properties).length + " / " + vocabularies.length;
+      $("inventory-json").disabled = $("baseline").disabled = false;
+      ranking();
+      compare();
+    }
+    function csv(name,columns,items) {
+      const quote = value => {
+        const s = String(value ?? "");
+        return '"' + (/^\s*[=+@-]/.test(s) ? "'" : "") + s.replaceAll('"','""') + '"';
+      };
+      const rows = items.map(item=>[graph,snapshot.observed_at,...columns.map(k=>Array.isArray(item[k]) ? item[k].join(" ") : item[k])]);
+      save(name+".csv","text/csv;charset=utf-8","\uFEFF"+[["graph","observed_at",...columns],...rows].map(row=>row.map(quote).join(",")).join("\r\n"));
+    }
+    $("csv").onclick = () => csv("vocabularies",["namespace","label","classes","properties"],groups());
+    $("ontology-csv").onclick = () => csv("ontologies",["id","label","version_iris"],declarations());
+    $("inventory-json").onclick = () => save("inventory-"+snapshot.observed_at.replace(/:/g,"-")+".json","application/json",JSON.stringify(snapshot,null,2));
+    $("rank-kind").onchange = ranking;
+    $("order").onchange = $("facet").onchange = () => { if (snapshot) renderVocabulary(); };
+    $("versions").onchange = $("ontology-filter").oninput = () => { if (snapshot) renderOntologies(); };
+    function renderVocabulary() {
+      const query = filter.value.trim() || $("facet").value !== "all";
+      const matching = groups();
+      $("csv").disabled = !matching.length;
       const visible = expanded || query ? matching : matching.slice(0, pageSize);
       const focus = table.contains(document.activeElement) ? document.activeElement.href : null;
       table.replaceChildren(...visible.map((group) => {
@@ -103,10 +240,11 @@
       more.setAttribute("aria-expanded", String(expanded));
     }
     function renderOntologies() {
-      $("ontology-count").textContent = snapshot.ontologies.length
-        ? `${snapshot.ontologies.length.toLocaleString()}件` + (snapshot.ontologies_truncated ? "（先頭50件）" : "")
-        : "オントロジー宣言はありません。";
-      ontologyList.replaceChildren(...snapshot.ontologies.map((ontology) => {
+      const items = declarations();
+      $("ontology-csv").disabled = !items.length;
+      $("ontology-count").textContent = items.length + " / " + snapshot.ontologies.length + "件" +
+        (snapshot.ontologies_truncated ? "（先頭50件）" : "");
+      ontologyList.replaceChildren(...items.map((ontology) => {
         const row = document.createElement("li");
         row.append(link(ontology.label || shortName(ontology.id), { id: ontology.id }), element("code", ontology.id));
         if (ontology.version_iris?.length) {
@@ -141,6 +279,7 @@
         for (const key of ["triples", "classes", "properties"]) {
           $("catalog-" + key).textContent = data[key].toLocaleString("ja-JP") + (key !== "triples" && data.vocabularies_truncated ? "+" : "");
         }
+        dashboard();
         filter.disabled = false;
         if (!old || changedGraph || JSON.stringify(old.vocabularies) !== JSON.stringify(data.vocabularies) || old.vocabularies_truncated !== data.vocabularies_truncated) renderVocabulary();
         if (!old || changedGraph || JSON.stringify(old.ontologies) !== JSON.stringify(data.ontologies) || old.ontologies_truncated !== data.ontologies_truncated) renderOntologies();
@@ -162,30 +301,16 @@
     $("catalog-search").addEventListener("submit", (event) => {
       event.preventDefault();
       const q = $("catalog-query").value.trim();
-      if (q) location.assign(exploreURL(graph ? { graph, q } : { q }));
+      if (q) location.assign(exploreURL({ ...(graph ? {graph} : {}), q, kind: $("query-kind").value }));
     });
     filter.addEventListener("input", renderVocabulary);
     $("vocabulary-more").addEventListener("click", () => { expanded = !expanded; renderVocabulary(); });
     refreshButton.addEventListener("click", () => { if (!controller) refreshCatalog(); });
     selector.addEventListener("change", () => {
-      graph = selector.value;
       const url = new URL(location.href);
-      if (graph === "default") url.searchParams.delete("graph");
-      else url.searchParams.set("graph", graph);
-      history.replaceState(null, "", url);
-      snapshot = undefined;
-      table.replaceChildren();
-      ontologyList.replaceChildren();
-      filter.disabled = true;
-      $("vocabulary-more").hidden = true;
-      $("vocabulary-count").textContent = "";
-      $("ontology-count").textContent = "";
-      $("catalog-time").textContent = "";
-      $("catalog-time").removeAttribute("datetime");
-      $("catalog-data").dataset.state = "";
-      setMessage($("catalog-status"), "公開グラフを読み込んでいます…");
-      for (const key of ["triples", "classes", "properties"]) $("catalog-" + key).textContent = "—";
-      refreshCatalog();
+      if (selector.value === "default") url.searchParams.delete("graph");
+      else url.searchParams.set("graph", selector.value);
+      location.assign(url);
     });
     function refreshWhenVisible() {
       if (!document.hidden && !controller && Date.now() - lastChecked >= 60000) refreshCatalog();
@@ -241,6 +366,7 @@
       $("resource-title").textContent = selected;
       $("resource-permalink").href = exploreURL({ graph, id: selected });
       $("resource-permalink").hidden = false;
+      $("detail-json").hidden = true;
       $("resource-properties").replaceChildren();
       $("resource-time").textContent = "";
       setMessage($("resource-hint"), "プロパティを読み込んでいます…");
@@ -248,6 +374,8 @@
       try {
         const data = await request("resource?" + new URLSearchParams({ graph, id: selected }), { signal: controller.signal });
         if (controller.signal.aborted) return;
+        $("detail-json").hidden = false;
+        $("detail-json").onclick = () => save("resource.json","application/json",JSON.stringify(data,null,2));
         const properties = $("resource-properties");
         for (const item of data.properties) {
           const term = element("dt", "");
@@ -285,6 +413,7 @@
       hasMore = false;
       $("browse-prev").disabled = true;
       $("browse-next").disabled = true;
+      $("results-json").disabled = true;
       $("resource-list").replaceChildren();
       $("browse-page").textContent = "";
       $("live-time").textContent = "";
@@ -313,6 +442,8 @@
           scopeName = data.namespace_label;
           $("browse-scope-name").textContent = scopeName;
         }
+        $("results-json").disabled = !data.items.length;
+        $("results-json").onclick = () => save("resources.json","application/json",JSON.stringify(data,null,2));
         for (const item of data.items) {
           const row = document.createElement("li");
           row.append(browseLink(item.id, item.label || item.id));
@@ -349,6 +480,7 @@
       detailController?.abort();
       layout.classList.remove("resource-first");
       $("resource-title").textContent = "リソースを選択";
+      $("detail-json").hidden = true;
       $("resource-properties").replaceChildren();
       $("resource-time").textContent = "";
       $("resource-permalink").hidden = true;

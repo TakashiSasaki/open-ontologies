@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#163d38">
-  <meta name="description" content="Open Ontologies に保存されている公開オントロジーとRDF語彙のライブ一覧。">
+  <meta name="description" content="公開グラフの分布を可視化し、語彙・オントロジーの検索、集計の出力と差分確認ができます。">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <title>公開データカタログ — Open Ontologies</title>
+  <title>公開データダッシュボード — Open Ontologies</title>
   <link rel="canonical" href="https://open-ontologies.moukaeritai.work/">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/favicon.ico?v=fa15ea310b57" sizes="any">
   <link rel="icon" href="/favicon.svg?v=fa15ea310b57" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=fa15ea310b57">
-  <link rel="stylesheet" href="/styles.css?v=20261126-contracts2">
-  <script src="/app.js?v=20261126-contracts2" defer></script>
-  <script src="/live.js?v=20261126-contracts2" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=20261226-dash1">
+  <script src="/app.js?v=20261226-dash1" defer></script>
+  <script src="/live.js?v=20261226-dash1" defer></script>
 </head>
 <body class="catalog-page">
 <a class="skip" href="#main">本文へ</a>
@@ -25,20 +25,14 @@
 <main id="main" class="wrap">
   <section class="catalog-hero" aria-labelledby="catalog-title">
     <div class="catalog-intro">
-      <h1 id="catalog-title">公開データカタログ</h1>
-      <p>Open Ontologies に保存されている語彙を、名前空間やオントロジーから探せます。</p>
-      <form id="catalog-search" class="catalog-search" role="search">
-        <label for="catalog-query">リソースの名前・IRI</label>
-        <div><input id="catalog-query" type="search" maxlength="128" placeholder="例：Person、BFO、prov" required><button type="submit">検索 <span aria-hidden="true">→</span></button></div>
-      </form>
+      <span class="dash-kicker">KNOWLEDGE GRAPH</span>
+      <h1 id="catalog-title">公開データダッシュボード</h1>
     </div>
-    <dl class="catalog-metrics" aria-label="公開グラフの件数">
-      <div class="catalog-metric-primary"><dt>RDF トリプル</dt><dd id="catalog-triples">—</dd></div>
-      <div><dt>クラス</dt><dd id="catalog-classes">—</dd></div>
-      <div><dt>プロパティ</dt><dd id="catalog-properties">—</dd></div>
-    </dl>
+    <form id="catalog-search" class="catalog-search" role="search">
+      <label for="catalog-query">リソースの名前・IRI</label>
+      <div><select id="query-kind" aria-label="検索する種類"><option value="all">すべて</option><option value="class">クラス</option><option value="property">プロパティ</option></select><input id="catalog-query" type="search" maxlength="128" placeholder="例：Person、BFO、prov" required><button type="submit">検索 →</button></div>
+    </form>
   </section>
-
   <section class="catalog-data" id="catalog-data" aria-label="公開グラフ">
     <div class="catalog-toolbar">
       <div class="catalog-state">
@@ -47,17 +41,50 @@
       </div>
       <div class="catalog-actions">
         <label for="catalog-graph" id="catalog-graph-label" hidden>公開グラフ <select id="catalog-graph"></select></label>
-        <button id="catalog-refresh" class="small-button" type="button"><span aria-hidden="true">↻</span> 最新を取得</button>
+        <button id="catalog-refresh" class="small-button" type="button">↻ 最新を取得</button>
+        <button id="inventory-json" class="small-button" disabled>集計 JSON ↓</button>
       </div>
+    </div>
+    <dl class="catalog-metrics" aria-label="公開グラフの件数"><div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a9 3 0 1 0 18 0a9 3 0 1 0 -18 0M3 6v12a9 3 0 0 0 18 0V6M3 12a9 3 0 0 0 18 0"/></svg>RDF トリプル</dt><dd id="catalog-triples">—</dd></div>
+<div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM14 15h7v6h-7z"/></svg>クラス</dt><dd id="catalog-classes">—</dd></div>
+<div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M3 6h1M8 12h13M3 12h1M8 18h13M3 18h1"/></svg>プロパティ</dt><dd id="catalog-properties">—</dd></div>
+<div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>語彙グループ</dt><dd id="catalog-groups">—</dd></div>
+<div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2h10l4 4v16H5zM9 11h6M9 15h6M14 2v5h5"/></svg>オントロジー宣言</dt><dd id="catalog-declarations">—</dd></div>
+</dl>
+    <p id="limits" class="notice" hidden></p>
+    <nav class="dash-links" aria-label="ダッシュボード内"><a href="#catalog-vocab">語彙カタログ ↓</a><a href="#declarations">オントロジー ↓</a><a href="#audit">管理・差分 ↓</a></nav>
+    <div class="dash-panels">
+      <section>
+        <div class="dash-heading"><h2>語彙別の宣言数</h2>
+          <select id="rank-kind" aria-label="ランキングの指標"><option value="total">合計</option><option value="classes">クラス</option><option value="properties">プロパティ</option></select>
+        </div>
+        <p>上位5グループ · 棒の長さは各件数の対数（log₁₀(件数 + 1)）</p>
+        <div id="ranking"></div>
+      </section>
+      <section>
+        <div class="dash-heading"><h2>宣言の構成</h2></div>
+        <p>クラスとプロパティの合計に占める割合</p>
+        <div class="composition">
+          <div class="ring"><svg viewBox="0 0 100 100" aria-hidden="true">
+            <circle cx="50" cy="50" r="42"/><circle id="arc" cx="50" cy="50" r="42" pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 50 50)"/>
+          </svg><strong id="total">—</strong></div>
+          <div class="legend"><a id="class-share">クラス <b>—</b></a><a id="property-share">プロパティ <b>—</b></a></div>
+        </div>
+      </section>
     </div>
     <noscript><p class="notice">一覧を表示するには JavaScript を有効にしてください。<a href="/web-api/v1/inventory">ライブ API の JSON</a>はそのまま開けます。</p></noscript>
     <div class="catalog-columns">
-      <section class="catalog-vocab" aria-labelledby="vocabulary-title">
+      <section class="catalog-vocab" id="catalog-vocab" aria-labelledby="vocabulary-title">
         <div class="catalog-section-heading">
           <h2 id="vocabulary-title">語彙グループ</h2>
           <p>クラスとプロパティの宣言を、IRI の名前空間や語彙の系列でまとめています。</p>
         </div>
         <label class="catalog-filter" for="vocabulary-filter">一覧を絞り込む<input type="search" id="vocabulary-filter" placeholder="語彙名または名前空間" disabled></label>
+        <div class="filters">
+          <select id="facet" aria-label="宣言の組み合わせ"><option value="all">全グループ</option><option value="both">両方あり</option><option value="classes">クラスのみ</option><option value="properties">プロパティのみ</option></select>
+          <select id="order" aria-label="並び順"><option value="total">合計の多い順</option><option value="classes">クラスの多い順</option><option value="properties">プロパティの多い順</option><option value="name">名前順</option></select>
+          <button class="small-button" id="csv" disabled>該当分 CSV ↓</button>
+        </div>
         <p class="catalog-list-status" id="vocabulary-count" role="status"></p>
         <table class="vocabulary-table">
           <thead><tr><th scope="col">語彙・名前空間</th><th scope="col">クラス</th><th scope="col">プロパティ</th></tr></thead>
@@ -65,17 +92,33 @@
         </table>
         <button id="vocabulary-more" class="small-button" type="button" hidden>すべてのグループを表示</button>
       </section>
-      <section class="catalog-ontology" aria-labelledby="ontology-title">
+      <section class="catalog-ontology" id="declarations" aria-labelledby="ontology-title">
         <div class="catalog-section-heading">
           <h2 id="ontology-title">オントロジー宣言</h2>
           <p><code>owl:Ontology</code> として記録されたリソースです。</p>
         </div>
+        <label class="catalog-filter">宣言を絞り込む<input type="search" id="ontology-filter" placeholder="名前・IRI・版 IRI"></label>
+        <div class="filters"><select id="versions" aria-label="版情報"><option value="all">すべての版情報</option><option value="yes">版 IRI あり</option><option value="no">版 IRI なし</option></select><button class="small-button" id="ontology-csv" disabled>該当分 CSV ↓</button></div>
         <p id="ontology-count" class="catalog-list-status"></p>
         <ul id="ontology-list" class="ontology-list"></ul>
       </section>
     </div>
   </section>
 
+  <section id="audit" class="dash-panels" aria-label="管理者向け点検">
+    <section>
+      <h2>集計の差分を確認</h2>
+      <p>保存済みの「集計 JSON」と表示中の集計を比較します。件数・語彙・宣言・版 IRI の変化が対象です。個々のトリプルの差分は含みません。ファイルはブラウザ内だけで処理します（最大 2 MiB）。</p>
+      <label>比較元の JSON <input type="file" id="baseline" accept=".json,application/json" disabled></label>
+      <div id="comparison" role="status"></div>
+    </section>
+    <section>
+      <div class="dash-heading"><h2>公開データの点検</h2><a href="/status/">運用状況 →</a></div>
+      <p id="coverage">集計待ち</p>
+      <p data-check>運用記録を確認中…</p><p data-checked></p>
+      <a href="/tools/">MCP ツール <strong data-field="metrics.tools">—</strong> 件</a>（読み取り専用 <span data-field="metrics.read_only">—</span> 件）
+    </section>
+  </section>
   <section class="catalog-links" aria-label="関連ページ">
     <a href="/explore/"><strong>リソース検索</strong><span>名前や IRI からクラス・プロパティを探す →</span></a>
     <a href="/workbench/"><strong>推論・変換</strong><span>手元の RDF で構文検証や推論を試す →</span></a>

@@ -2,15 +2,15 @@
 
 Human-facing pages and the installable PWA for
 [open-ontologies.moukaeritai.work](https://open-ontologies.moukaeritai.work/).
-The site is independent from the generic MCP compatibility proxy, the dedicated
-Open Ontologies adapter, and the native engine fork. The site code is MIT;
+The site is independent from the generic MCP compatibility proxy and
+the native engine fork. Adapter functionality is integrated into the native engine. The site code is MIT;
 exported RDF retains the rights and conditions of its respective sources.
 
 Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
 
 ## Navigation
 
-- `/`: live catalogue with vocabulary groups, counts and ontology declarations.
+- `/`: dashboard with vocabulary rankings, searchable catalogues and inventory downloads.
 - `/explore/`: live name/IRI search and permanent links to groups and resources.
 - `/workbench/`: temporary-input validation, conversion, RDFS/OWL-RL, EL and defect analysis.
 - `/guide/`: connection setup, endpoint selector, scope limits and FAQ.
@@ -49,7 +49,7 @@ and must not be rewritten to masquerade as a current observation.
 
 ## Live browsing and temporary calculations
 
-The separate `open-ontologies-web` binary in the Open Ontologies adapter repository
+The separate `open-ontologies-web` binary under `integrations/mcp-adapter`
 listens on loopback port 18085. Caddy proxies `/web-api/*` without source restrictions;
 existing `/mcp*` filtering is unchanged. Do not proxy the native `/api/*` router.
 The service exposes status, the live inventory, fixed-template search, resource details, and calculation over supplied text. Configured graphs alone are public (initially the
@@ -65,6 +65,18 @@ refresh while visible, and links IRIs within the explorer. Blank-node IDs are sh
 has its observation timestamp; pages are not a transactional multi-query snapshot.
 Stored labels and RDF values are rendered as text, never HTML. Labels/values and
 page sizes are bounded, with truncation noted. The catalogue refreshes about once a minute while visible. Resource permalinks use an IRI and graph in /explore/. Group links use the graph, namespace and optional kind. They always read the current public graph.
+
+The dashboard ranks the five largest groups by the chosen declaration count.
+The bar lengths use log10(1 + count) relative to the largest group. CSV includes
+all filtered rows, including collapsed rows. Inventory JSON contains the public
+inventory response. Search and detail JSON downloads retain API limits and flags.
+For a comparison at `/#audit`, save inventory JSON before a change and open it
+locally after the change. The browser compares counts, namespace membership,
+ontology IRIs and version IRIs on the same graph. It rejects truncated inventories.
+Identical counts do not guarantee identical triples. No history is stored by the site.
+
+Run `python tests/browser_dashboard.py --url https://open-ontologies.moukaeritai.work`
+with the browser requirements for live acceptance against a populated graph.
 
 Workbench input is sent only on explicit execution; opening a local file stays
 in the browser until then. The server accepts only Turtle/N-Triples text, capped
