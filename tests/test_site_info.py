@@ -82,6 +82,19 @@ class SiteInfoTests(unittest.TestCase):
     def publish(self, now=NOW):
         return site.publish(self.output, self.manifest, client=self.client, now=now)
 
+    def test_native_server_without_adapter(self):
+        original = self.client.rpc
+
+        def native_rpc(*args):
+            result = original(*args)
+            result.get('structuredContent', {}).pop('adapter_version', None)
+            return result
+
+        self.client.rpc = native_rpc
+        record = site.observe(self.client, None, NOW)
+        self.assertIsNone(record['versions']['adapter'])
+        self.assertEqual(record['check'], 'ok')
+
     def test_allowlists_readonly_calls_and_no_runtime_fields(self):
         result = self.publish()
         self.assertEqual(result['check'], 'ok')

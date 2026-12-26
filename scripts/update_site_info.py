@@ -170,7 +170,7 @@ def observe(client, manifest, now):
             not isinstance(v, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', v) for v in protocols):
         raise ValueError('Invalid protocol versions')
     result = {'schema_version': 1, 'check': 'ok', 'checked_at': now, 'last_success_at': now,
-              'versions': {'native': native, 'adapter': version(status['adapter_version']),
+              'versions': {'native': native, 'adapter': version(status['adapter_version']) if 'adapter_version' in status else None,
                            'bridge': version(discover['_meta']['io.modelcontextprotocol/serverInfo']['version'])},
               'protocols': protocols, 'tools': [{'name': n, 'read_only': tools[n]} for n in sorted(tools)],
               'profiles': profiles, 'metrics': {'tools': len(tools), 'read_only': sum(tools.values()),
