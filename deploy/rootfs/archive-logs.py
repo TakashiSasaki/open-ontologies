@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Archive retained service logs without application-level compression.
+"""Collect and bound native service logs on the root filesystem.
 
 Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
 """
@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
+import re
 
 ROOT = Path('/var/lib/open-ontologies-log-archive')
 LEGACY_ACCESS = Path('/home/ubuntu/caddy/logs')
@@ -37,16 +37,127 @@ def atomic_json(path, value):
         os.close(fd)
 
 
+MIB = 1024**2
+GIB = 1024**3
+MAX_ARCHIVE = 2 * GIB
+KEEP_DAYS = 180
+MIN_FREE = 10 * GIB
+BATCH = 32 * MIB
+DAILY_FILE_LIMIT = 256 * MIB
+LOG = re.compile(r'(journal|caddy-access|backend|journal-public-web-backfill-\d{8}T\d{6}Z)\.jsonl(\.gz)?')
+
+
+def archive_logs(root, today):
+    archive = root / 'archive'
+    if archive.is_symlink():
+        raise ValueError('unexpected archive symlink')
+    if not archive.exists():
+        return
+    for folder in sorted(archive.iterdir()):
+        if folder.is_symlink() or not folder.is_dir() or folder.is_mount():
+            continue
+        try:
+            day = dt.date.fromisoformat(folder.name)
+        except ValueError:
+            continue
+        if day.isoformat() != folder.name or day > today:
+            continue
+        for path in sorted(folder.iterdir()):
+            if LOG.fullmatch(path.name) and not path.is_symlink() and path.is_file():
+                yield day, path, path.stat().st_size
+
+
+def compress(path):
+    target = path.with_suffix('.jsonl.gz')
+    tmp = target.with_suffix('.gz.partial')
+    if not target.exists():
+        tmp.unlink(missing_ok=True)
+        with path.open('rb') as source, tmp.open('xb') as out:
+            with gzip.GzipFile(fileobj=out, mode='wb', compresslevel=3) as zipped:
+                shutil.copyfileobj(source, zipped, MIB)
+            out.flush()
+            os.fsync(out.fileno())
+        tmp.replace(target)
+    # A crash may have left both files. Never discard an unmatched original.
+    if target.is_symlink():
+        raise ValueError('unexpected compressed symlink')
+    with path.open('rb') as source, gzip.open(target, 'rb') as zipped:
+        while True:
+            chunk = source.read(MIB)
+            if chunk != zipped.read(MIB):
+                raise ValueError('archive compression mismatch')
+            if not chunk:
+                break
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    path.unlink()
+
+
+def maintain(root, today, *, allow_compression=True):
+    entries = list(archive_logs(root, today))
+    total = sum(size for _, _, size in entries)
+    compressed = removed = 0
+    # Limit background CPU and temporary storage to one closed file per run.
+    for day, path, size in entries:
+        if allow_compression and day < today and path.suffix == '.jsonl' and size <= DAILY_FILE_LIMIT:
+            if shutil.disk_usage(root).free > MIN_FREE + size + 16 * MIB:
+                compress(path)
+                compressed = 1
+            break
+    if compressed:
+        entries = list(archive_logs(root, today))
+        total = sum(size for _, _, size in entries)
+    for day, path, size in entries:
+        if day == today:
+            break
+        if (today - day).days < KEEP_DAYS and total <= MAX_ARCHIVE:
+            break
+        path.unlink()
+        total -= size
+        removed += 1
+        if not any(path.parent.iterdir()):
+            path.parent.rmdir()
+    return {'bytes': total, 'compressed': compressed, 'removed': removed}
+
+
+def pressure(root):
+    usage = shutil.disk_usage(root)
+    fs = os.statvfs(root)
+    return usage.free <= MIN_FREE or (fs.f_files and fs.f_favail <= fs.f_files // 20)
+
+
+class JournalError(Exception):
+    pass
+
+
 def append_records(root, source, records):
     folder = root / 'archive' / now().date().isoformat()
     folder.mkdir(parents=True, exist_ok=True)
-    count = 0
+    if folder.is_symlink() or folder.is_mount():
+        raise ValueError('unexpected archive directory')
+    count = written = 0
     with (folder / (source + '.jsonl')).open('ab') as out:
-        for record in records:
-            out.write(json.dumps(record, ensure_ascii=False).encode() + b'\n')
-            count += 1
-        out.flush()
-        os.fsync(out.fileno())
+        start = out.tell()
+        try:
+            for record in records:
+                raw = json.dumps(record, ensure_ascii=False).encode() + b'\n'
+                if out.tell() + len(raw) > DAILY_FILE_LIMIT:
+                    raise OSError('daily archive limit reached')
+                if written // MIB != (written + len(raw)) // MIB and pressure(root):
+                    raise OSError('archive paused during low space')
+                out.write(raw)
+                written += len(raw)
+                count += 1
+                if written >= BATCH:
+                    break
+            out.flush()
+            os.fsync(out.fileno())
+        except Exception:
+            out.truncate(start)
+            raise
     for directory in (folder, folder.parent, root):
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         try:
@@ -57,16 +168,17 @@ def append_records(root, source, records):
 
 
 def command_records(command, convert):
-    # Complete the command successfully before appending anything. Temporary
-    # output is on the same Btrfs filesystem and never contains credentials args.
-    with tempfile.TemporaryFile(dir=ROOT) as output:
-        result = subprocess.run(command, stdout=output, stderr=subprocess.PIPE,
-                                timeout=90, check=False)
-        if result.returncode:
-            raise RuntimeError(f'{command[0]} failed ({result.returncode})')
-        output.seek(0)
-        for raw in output:
-            yield convert(raw)
+    # Stream bounded batches. Closing early leaves the cursor at the last
+    # accepted record so that the next timer invocation resumes there.
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        try:
+            for raw in proc.stdout:
+                yield convert(raw)
+            if proc.wait(timeout=10):
+                raise JournalError('journalctl failed')
+        finally:
+            if proc.poll() is None:
+                proc.kill()
 
 
 def collect_journal(state):
@@ -88,13 +200,14 @@ def collect_journal(state):
 
     try:
         count = append_records(ROOT, 'journal', records())
-    except RuntimeError:
+    except JournalError:
         if not state.get('journal_cursor'):
             raise
         # A lengthy collector outage may outlive the journal's retention.
         # Recover remaining entries rather than remaining stuck on a vacuumed
         # cursor. Previously archived entries can be repeated during recovery.
         print('journal: cursor unavailable; backfilling all retained matching entries', flush=True)
+        last_cursor = None
         command = [part for part in command if not part.startswith('--after-cursor=')]
         count = append_records(ROOT, 'journal', records())
     state['journal_cursor'] = last_cursor
@@ -106,12 +219,16 @@ def collect_access(state):
     count = 0
     paths = sorted(LEGACY_ACCESS.glob('open-ontologies-access*.log*'))
     paths += sorted((ROOT / 'caddy-live').glob('access*.log*'))
+    seen = set()
     for path in paths:
+        if path.is_symlink() or not path.is_file():
+            continue
         # Existing gzip rotations, if any, are read and stored uncompressed.
         opener = gzip.open if path.suffix == '.gz' else open
         with opener(path, 'rb') as source:
-            stat = path.stat()
+            stat = os.fstat(source.fileno())
             identity = f'{stat.st_dev}:{stat.st_ino}:{path.suffix == ".gz"}'
+            seen.add(identity)
             offset = offsets.get(identity, 0)
             source.seek(0, os.SEEK_END)
             if source.tell() < offset:
@@ -130,6 +247,7 @@ def collect_access(state):
 
             count += append_records(ROOT, 'caddy-access', records())
             offsets[identity] = end
+    state['access_offsets'] = {k: offsets[k] for k in seen}
     return count
 
 
@@ -145,7 +263,16 @@ def main():
         state = {k: state[k] for k in ('journal_cursor', 'access_offsets', 'last_success') if k in state}
         state['last_success'] = {k: v for k, v in state.get('last_success', {}).items() if k in sources}
         errors = []
+        maintenance = {}
+        try:
+            maintenance = maintain(ROOT, now().date())
+        except Exception as error:
+            errors.append('retention')
+            print(f'retention failed: {error}', flush=True)
         for name, collect in sources.items():
+            if not maintenance or pressure(ROOT):
+                errors.append(name)
+                continue
             # Only commit a source checkpoint after its archive has been fsynced.
             candidate = json.loads(json.dumps(state))
             try:
@@ -157,15 +284,26 @@ def main():
             except Exception as error:
                 errors.append(name)
                 print(f'{name}: archive FAILED: {type(error).__name__}: {error}', flush=True)
+        if maintenance:
+            try:
+                final = maintain(ROOT, now().date(), allow_compression=False)
+                maintenance['bytes'] = final['bytes']
+                maintenance['removed'] += final['removed']
+                if maintenance['removed']:
+                    print(f"retention removed {maintenance['removed']} closed files", flush=True)
+            except Exception as error:
+                errors.append('retention')
+                print(f'retention failed: {error}', flush=True)
         usage = shutil.disk_usage(ROOT)
-        low_space = usage.free < max(5 * 1024**3, usage.total // 10)
+        low_space = bool(pressure(ROOT))
         atomic_json(ROOT / 'status.json', {
             'checked_at': now().isoformat(), 'failed_sources': errors,
             'last_success': state.get('last_success', {}),
             'free_bytes': usage.free, 'low_space': low_space,
+            'retention': maintenance,
         })
         if low_space:
-            print('WARNING: log filesystem has less than 10% or 5 GiB free; no archives deleted', flush=True)
+            print('WARNING: archive paused: low free space or inodes', flush=True)
         if errors or low_space:
             raise SystemExit(1)
 

@@ -56,3 +56,18 @@ root-side state and do not run the migration again.
 The collector reads the native engine, public API, proxy, tunnel and Caddy
 journals together, plus the Caddy access logs. Its only active checkpoints
 are the journal cursor and access offsets. Historical archives remain intact.
+
+### Archive limits
+
+Each run verifies gzip compression of at most one closed JSONL file before
+unlinking its original. Dates are UTC. Only known collector files in dated
+directories expire. The collector removes the oldest closed files at age
+180 days or to bring the archive under 2 GiB, before and after collection.
+The active day stays intact. Each active stream is limited to 256 MiB/day.
+The archive budget excludes the separate live Caddy files and state files.
+
+Collection pauses at 10 GiB available or 5% free inodes and retries on the
+next timer. Check failed_sources and retention in status.json. A long pause
+can leave gaps if the system journal or Caddy rotates past the cursor. Read
+compressed history with zcat. Keep the archive and its parent directories
+root-owned and private. Preserve state.json during updates.
