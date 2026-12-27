@@ -12,15 +12,19 @@
   <link rel="icon" href="/favicon.ico?v=fa15ea310b57" sizes="any">
   <link rel="icon" href="/favicon.svg?v=fa15ea310b57" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=fa15ea310b57">
-  <link rel="stylesheet" href="/styles.css?v=20261227-git1">
-  <script src="/app.js?v=20261227-git1" defer></script>
-  <script src="/live.js?v=20261227-git1" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=20261227-install1">
+  <script src="/app.js?v=20261227-install1" defer></script>
+  <script src="/live.js?v=20261227-install1" defer></script>
 </head>
 <body class="catalog-page">
 <a class="skip" href="#main">本文へ</a>
 <header class="site-header wrap">
   <a class="brand" href="/" aria-label="Open Ontologies ホーム"><img src="/favicon.svg" width="36" height="36" alt=""><span>Open Ontologies</span></a>
   <nav aria-label="メイン"><a href="/" aria-current="page">カタログ</a><a href="/explore/">リソース検索</a><a href="/contracts/">データ契約</a><a href="/workbench/">推論・変換</a><a href="/guide/">MCP 接続</a><a href="/tools/">ツール</a><a href="/status/">運用状況</a><a href="/updates/">更新履歴</a></nav>
+  <button class="install-top" id="install-top" type="button">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+    <span><span class="install-prefix">アプリを</span>インストール</span>
+  </button>
 </header>
 <main id="main" class="wrap">
   <section class="catalog-hero" aria-labelledby="catalog-title">
@@ -130,6 +134,14 @@
   </section>
 </main>
 <footer class="site-footer wrap"><div><a class="brand" href="/">Open Ontologies</a><p>オントロジーを閲覧し、AIとの対話で使う。</p><p><a href="/guide/">接続ガイド</a> · <a href="/status/">運用状況</a> · <a href="/LICENSE.txt">サイトコード: MIT</a></p><button class="text-button" id="install" type="button">アプリとして追加 ＋</button></div><p class="copyright">Copyright (c) 2026 佐々木隆志 (Takashi Sasaki)<br><a href="mailto:takashi316@gmail.com">takashi316@gmail.com</a><br><a href="https://x.com/TakashiSasaki">https://x.com/TakashiSasaki</a><br>RDFデータの利用条件は各出典に従います。</p></footer>
-<dialog id="install-help" aria-labelledby="install-title"><button class="dialog-close" type="button" id="close-help" aria-label="閉じる">×</button><p class="eyebrow">INSTALL</p><h2 id="install-title">ホーム画面へ追加</h2><p>iPhone・iPadはSafariの共有メニューから「ホーム画面に追加」を選びます。AndroidやPCは対応ブラウザのメニューからインストールしてください。</p><p>案内ページをオフラインでも開けます。最新データの閲覧、推論・変換、最新の運用情報にはネットワーク接続が必要です。</p></dialog>
+<dialog id="install-help" aria-labelledby="install-title">
+  <button class="dialog-close" type="button" id="close-help" aria-label="閉じる">×</button>
+  <p class="eyebrow">INSTALL</p>
+  <h2 id="install-title">アプリをインストール</h2>
+  <p><strong>iPhone・iPad</strong><br>Safari の共有メニューで「ホーム画面に追加」を選び、「追加」をタップします。</p>
+  <p><strong>Android</strong><br>Chrome のメニューで「ホーム画面に追加」を選び、「インストール」をタップします。</p>
+  <p><strong>パソコン</strong><br>Chrome や Edge のアドレスバーにインストールアイコンがあれば、クリックします。</p>
+  <p>接続ガイドはオフラインでも読めます。最新データの閲覧、推論・変換、運用状況の確認にはネット接続が必要です。</p>
+</dialog>
 </body>
 </html>

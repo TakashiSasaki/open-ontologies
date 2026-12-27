@@ -14,13 +14,53 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 
-def check_sources(page):
+def check_home_links(page):
+    install = page.locator('#install-top')
+    expect(install).to_be_in_viewport(ratio=1)
+    expect(install).to_contain_text('インストール')
+    assert install.bounding_box()['height'] >= 44
+    assert page.locator('header .brand').evaluate(
+        "brand => brand.getBoundingClientRect().right <= document.querySelector('#install-top').getBoundingClientRect().left")
     links = page.get_by_role('navigation', name='ソースコード')
     repo = 'https://github.com/TakashiSasaki/open-ontologies'
     for label, target in [('GitHub リポジトリ', repo), ('サイトのソース', repo + '/tree/site')]:
         link = links.get_by_role('link', name=label, exact=True)
         expect(link).to_be_visible()
         expect(link).to_have_attribute('href', target)
+
+
+def check_install(page):
+    """Exercise the fallback and one-shot prompt without installing on the test host."""
+    top, footer = page.locator('#install-top'), page.locator('#install')
+    help_dialog = page.get_by_role('dialog', name='アプリをインストール')
+    page.evaluate('installPrompt = null')
+    top.focus()
+    top.press('Enter')
+    expect(help_dialog).to_be_visible()
+    for platform in ('iPhone', 'Android', 'パソコン'):
+        expect(help_dialog).to_contain_text(platform)
+    page.keyboard.press('Escape')
+    expect(top).to_be_focused()
+
+    assert page.evaluate("""() => {
+      window.promptCalls = 0;
+      const event = new Event('beforeinstallprompt', {cancelable: true});
+      event.prompt = async () => { window.promptCalls++; };
+      event.userChoice = Promise.resolve({outcome: 'dismissed'});
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    }""")
+    top.click()
+    assert page.evaluate('window.promptCalls') == 1
+    expect(help_dialog).to_be_hidden()
+    footer.click()
+    expect(help_dialog).to_be_visible()
+    assert page.evaluate('window.promptCalls') == 1
+    page.locator('#close-help').click()
+    page.evaluate("window.dispatchEvent(new Event('appinstalled'))")
+    for button in (top, footer):
+        expect(button).to_be_disabled()
+        expect(button).to_contain_text('追加済み')
 
 
 def verify_upgrade(browser, previous, current, record, inventory):
@@ -72,7 +112,7 @@ def verify_upgrade(browser, previous, current, record, inventory):
         active[0] = current.resolve()
         # A pre-existing cache-first worker controls this first new navigation.
         page.reload(wait_until='networkidle')
-        check_sources(page)
+        check_home_links(page)
         expect(page.get_by_role('link', name='データ契約', exact=True)).to_be_visible()
         expect(page.locator('#catalog-status')).to_contain_text('ライブ')
         expect(page.locator('#vocabulary-rows tr').first).to_be_visible()
@@ -93,7 +133,8 @@ def verify_upgrade(browser, previous, current, record, inventory):
         }""", old_cache)
         context.set_offline(True)
         page.goto(origin + '/', wait_until='load')
-        check_sources(page)
+        check_home_links(page)
+        check_install(page)
         page.goto(origin + '/workbench/', wait_until='load')
         expect(page.locator('#workbench-form')).to_be_visible()
         context.set_offline(False)
@@ -128,10 +169,11 @@ def main():
         record = page.request.get(origin + '/service.json').json()
         inventory = page.request.get(origin + '/web-api/v1/inventory').json()
         assert record['check'] == 'ok'
-        check_sources(page)
+        check_home_links(page)
         expect(page.locator('#catalog-status')).to_contain_text('ライブ')
         expect(page.get_by_role('link', name='データ契約', exact=True)).to_be_visible()
         page.screenshot(path=args.output / 'desktop-home.png', full_page=True)
+        check_install(page)
         page.goto(origin + '/status/', wait_until='networkidle')
         expect(page.locator('[data-check]')).to_contain_text('正常')
         expect(page.locator('[data-field="metrics.tools"]')).to_have_text(str(record['metrics']['tools']))
@@ -185,7 +227,7 @@ def main():
                 if width == 390:
                     page.screenshot(path=args.output / ('mobile-' + (path.strip('/') or 'home') + '.png'), full_page=True)
                 if path == '/':
-                    check_sources(page)
+                    check_home_links(page)
 
         # Fault injection is browser-side only; it never changes the public record.
         stale = copy.deepcopy(record)
@@ -228,6 +270,7 @@ def main():
         assert not errors, errors
         result = {'browser': browser.version, 'navigation': 'passed', 'search_and_sharing': 'passed',
                   'readonly_filter': 'passed', 'clipboard_and_profiles': 'passed',
+                  'install_help_and_simulated_prompt': 'passed',
                   'mobile_widths': [360,390,768], 'stale_failure_offline': 'passed', 'pwa': 'passed',
                   'live_api_called': True, 'private_data_cached': False,
                   'tools': record['metrics']['tools'], 'checked_at': record['checked_at'], 'page_errors': errors}

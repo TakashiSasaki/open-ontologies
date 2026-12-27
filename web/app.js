@@ -1,24 +1,42 @@
 /* Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki) */
 "use strict";
 const $ = (selector) => document.querySelector(selector);
-const installButton = $("#install"), help = $("#install-help");
-let installPrompt = null;
+const installButtons = document.querySelectorAll("#install-top, #install");
+const installFooter = $("#install"), help = $("#install-help");
+let installPrompt = null, prompting = false, appInstalled = false;
 window.addEventListener("beforeinstallprompt", (event) => {
+  if (appInstalled) return;
   event.preventDefault(); installPrompt = event;
-  if (installButton) installButton.textContent = "アプリをインストール ＋";
+  if (installFooter) installFooter.textContent = "アプリをインストール ＋";
 });
 function installed() {
+  appInstalled = true;
   installPrompt = null;
-  if (installButton) { installButton.textContent = "追加済み ✓"; installButton.disabled = true; }
+  if (help?.open) help.close();
+  for (const button of installButtons) {
+    button.textContent = "追加済み ✓";
+    button.disabled = true;
+  }
 }
 if (window.matchMedia("(display-mode: standalone)").matches || navigator.standalone) installed();
 window.addEventListener("appinstalled", installed);
-installButton?.addEventListener("click", async () => {
+async function requestInstall() {
+  if (appInstalled || prompting) return;
   if (!installPrompt) { help?.showModal(); return; }
-  const prompt = installPrompt; installPrompt = null;
-  try { await prompt.prompt(); await prompt.userChoice; } catch { help?.showModal(); }
-  if (!installButton.disabled) installButton.textContent = "アプリとして追加 ＋";
-});
+  const prompt = installPrompt;
+  installPrompt = null;
+  prompting = true;
+  try {
+    await prompt.prompt();
+    await prompt.userChoice;
+  } catch {
+    if (!appInstalled) help?.showModal();
+  } finally {
+    prompting = false;
+    if (!appInstalled && !installPrompt && installFooter) installFooter.textContent = "アプリとして追加 ＋";
+  }
+}
+for (const button of installButtons) button.addEventListener("click", requestInstall);
 $("#close-help")?.addEventListener("click", () => help.close());
 const profileLabels = {core:"コア", full:"すべて", authoring:"作成・編集", validation:"検証", reasoning:"推論", data:"データ連携", contracts:"データ契約"};
 const publicOrigin = "https://open-ontologies.moukaeritai.work";

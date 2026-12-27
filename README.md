@@ -34,9 +34,10 @@ every invocation writes.
 
 `web/` is plain HTML/CSS/JavaScript: no bundler, build framework or CDN dependency.
 The stable manifest ID, icons and standalone display preserve installability.
-On iOS use Safari → Share → Add to Home Screen; other supported browsers offer
-installation directly or through the help button. Actual availability depends
-on the browser.
+The dashboard header and the footer share the browser's one-use install prompt.
+When it is unavailable, the buttons open installation instructions. On iOS use
+Safari → Share → Add to Home Screen. Standalone launches and the `appinstalled`
+event mark both controls as installed.
 
 The worker caches an explicit allowlist of public guide pages and shell assets.
 It never caches `/service.json`, RDF exports, MCP, health, OAuth, API or POST
