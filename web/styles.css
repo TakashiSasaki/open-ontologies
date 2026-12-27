@@ -18,6 +18,13 @@
 }
 .dash-kicker { font-size:.7rem; letter-spacing:.2em; color:#8fe5ca; font-weight:700 }
 .catalog-hero h1 { font-size:clamp(1.27rem,2.55vw,2.15rem); margin:5px 0 0; letter-spacing:.01em }
+.source-links { display:flex; flex-wrap:wrap; gap:0 16px; margin-top:6px; }
+.source-links a { display:inline-flex; align-items:center; gap:4px; min-height:32px; font-size:.8rem; font-weight:600; color:#b8f5df; text-decoration-color:#76baa6; }
+.source-links a:is(:hover,:focus-visible) { color:white; text-decoration-color:currentColor; outline-color:#b8f5df; }
+@media (max-width:350px) {
+  .source-links { column-gap:10px; }
+  .source-links a { font-size:.75rem; }
+}
 .catalog-search label { display:block; color:#e8f1ea; font-size:.78rem; font-weight:650; margin-bottom:8px; }
 .catalog-search > div { display:grid; grid-template-columns:auto minmax(0,1fr) auto; background:white; padding:4px; border-radius:9px; }
 .catalog-search input,.catalog-filter input { min-width:0; width:100%; border-radius:6px; padding:10px; border:1px solid #bccdce; background:white; }

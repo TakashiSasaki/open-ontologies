@@ -14,6 +14,15 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 
+def check_sources(page):
+    links = page.get_by_role('navigation', name='ソースコード')
+    repo = 'https://github.com/TakashiSasaki/open-ontologies'
+    for label, target in [('GitHub リポジトリ', repo), ('サイトのソース', repo + '/tree/site')]:
+        link = links.get_by_role('link', name=label, exact=True)
+        expect(link).to_be_visible()
+        expect(link).to_have_attribute('href', target)
+
+
 def verify_upgrade(browser, previous, current, record, inventory):
     """Use a real prior worker/cache, then switch the loopback origin's files."""
     active = [previous.resolve()]
@@ -63,6 +72,7 @@ def verify_upgrade(browser, previous, current, record, inventory):
         active[0] = current.resolve()
         # A pre-existing cache-first worker controls this first new navigation.
         page.reload(wait_until='networkidle')
+        check_sources(page)
         expect(page.get_by_role('link', name='データ契約', exact=True)).to_be_visible()
         expect(page.locator('#catalog-status')).to_contain_text('ライブ')
         expect(page.locator('#vocabulary-rows tr').first).to_be_visible()
@@ -82,6 +92,8 @@ def verify_upgrade(browser, previous, current, record, inventory):
           throw new Error('New worker did not activate and cache the added page');
         }""", old_cache)
         context.set_offline(True)
+        page.goto(origin + '/', wait_until='load')
+        check_sources(page)
         page.goto(origin + '/workbench/', wait_until='load')
         expect(page.locator('#workbench-form')).to_be_visible()
         context.set_offline(False)
@@ -116,6 +128,7 @@ def main():
         record = page.request.get(origin + '/service.json').json()
         inventory = page.request.get(origin + '/web-api/v1/inventory').json()
         assert record['check'] == 'ok'
+        check_sources(page)
         expect(page.locator('#catalog-status')).to_contain_text('ライブ')
         expect(page.get_by_role('link', name='データ契約', exact=True)).to_be_visible()
         page.screenshot(path=args.output / 'desktop-home.png', full_page=True)
@@ -171,6 +184,8 @@ def main():
                 assert all(link.is_visible() for link in page.locator('header nav a').all())
                 if width == 390:
                     page.screenshot(path=args.output / ('mobile-' + (path.strip('/') or 'home') + '.png'), full_page=True)
+                if path == '/':
+                    check_sources(page)
 
         # Fault injection is browser-side only; it never changes the public record.
         stale = copy.deepcopy(record)
