@@ -1,9 +1,4 @@
-#!/bin/bash
-set -euo pipefail
-source=$(cd "$(dirname "$0")/../.." && pwd)
-driver=${ARM_ROOTFS_DRIVER:-/data/crawl4ai-mcp/main/deploy/rootfs/service.py}
-case "${1:-}" in
-    stage) shift; exec "$driver" stage "$source" deploy/rootfs "$@" ;;
-    activate) exec "$driver" "$@" ;;
-    *) echo "Usage: $0 stage [--revision REF] | activate RELEASE [options]" >&2; exit 2 ;;
-esac
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../.."
+exec /usr/bin/python3 -IB scripts/publish_site.py "$@"

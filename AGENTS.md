@@ -21,5 +21,10 @@
   never arbitrary native REST, MCP or shared-store mutations. Caddy keeps the
   existing MCP source restrictions; the public web API has no source filter.
   Never cache API results or user input, and preserve private-worker isolation.
-- Read-only export is authorized; scheduling and GitHub publication are not configured.
+- Keep the site on the independent `site` branch of `TakashiSasaki/open-ontologies`.
+  Push only that branch for website changes, then deploy the same commit from
+  its `web/` subtree using `deploy/rootfs/rollout`. See `deploy/rootfs/README.md`.
+  Caddy and the observation timer run entirely from the root filesystem.
+  Keep generated RDF and its separate export history out of this branch.
+  Read-only export is authorized. Export scheduling and publication remain disabled.
 - Canonical check: `make check PYTHON=<export-venv>/bin/python`.

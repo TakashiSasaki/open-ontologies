@@ -115,8 +115,8 @@ python3 scripts/update_site_info.py \
 ```
 
 This host runs the two user units in `deploy/open-ontologies-site-status.*`.
-The observation directory is outside Git; create it before starting the unit.
-Enable the timer with `systemctl --user enable --now open-ontologies-site-status.timer`.
+Use the [root filesystem installation instructions](deploy/rootfs/README.md#install-the-independent-status-observer).
+The timer updates only `service.json` every five minutes.
 The observation job does not export RDF, modify the store or start a tunnel.
 The timer resumes with the existing lingering user manager on host startup.
 
@@ -136,8 +136,11 @@ The landing matcher lists public files/pages explicitly. Keep existing MCP
 source restrictions and OAuth/API handlers separate. Never serve repository
 roots, `.git`, databases, secrets or runtime configuration.
 
-Publish the committed `web/` tree into a new immutable release directory, then
-atomically replace a `current` symlink. Do not serve the editable worktree.
+Commit to the independent `site` branch, push that branch to
+[`TakashiSasaki/open-ontologies`](https://github.com/TakashiSasaki/open-ontologies/tree/site)
+and [publish the same commit](deploy/rootfs/README.md#publish-a-site-change).
+The publisher installs the committed `web/` tree on the root filesystem
+and atomically replaces the `current` symlink. No mirror or checkout is used at runtime.
 Validate the complete Caddy configuration before reloading. Both page code and
 the worker are served with `no-store`; worker cache names must change with shell
 updates. Version CSS/JS query strings in every HTML page as well, so an older
