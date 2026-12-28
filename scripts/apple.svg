@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 256 256" role="img" aria-labelledby="open-ontologies-title open-ontologies-desc">
+<!-- Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki) -->
+<title id="open-ontologies-title">Open Ontologies</title>
+<desc id="open-ontologies-desc">立体の頂点に概念を置き、辺で関係を示した知識グラフ。</desc>
+<defs>
+  <linearGradient id="open-ontologies-bg" x1="0" y1="0" x2="1" y2="1">
+    <stop stop-color="#844078"/><stop offset="1" stop-color="#3A204E"/>
+  </linearGradient>
+  <radialGradient id="open-ontologies-light" cx=".2" cy="0" r="1">
+    <stop stop-color="#FFADEA" stop-opacity=".16"/><stop offset="1" stop-color="#FFADEA" stop-opacity="0"/>
+  </radialGradient>
+</defs>
+<rect width="256" height="256" fill="url(#open-ontologies-bg)"/>
+<rect width="256" height="256" fill="url(#open-ontologies-light)"/>
+
+
+
+<g transform="translate(128 128) scale(1) translate(-128 -128)"><g fill="none" stroke="#FFADEA" stroke-width="14" stroke-linejoin="round">
+  <path d="M128 49L199 89V168L128 208L57 168V89Z"/>
+  <path d="M57 89L128 129L199 89M128 129V208"/>
+</g><g fill="#F6FAFF">
+  <circle cx="128" cy="49" r="16"/><circle cx="57" cy="89" r="16"/><circle cx="199" cy="89" r="16"/>
+  <circle cx="128" cy="129" r="20"/><circle cx="128" cy="208" r="16"/>
+</g></g></svg>

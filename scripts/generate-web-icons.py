@@ -31,7 +31,7 @@ def main():
     browser = chromium()
     DEST.mkdir(exist_ok=True)
     exports = [(size, f"icon-{size}.png", WEB / "favicon.svg") for size in (16, 32, 48, 192, 512)]
-    exports += [(180, "apple-touch-icon.png", WEB / "favicon.svg"), (512, "icon-maskable-512.png", DEST / "maskable.svg")]
+    exports += [(180, "apple-touch-icon.png", Path(__file__).with_name("apple.svg")), (512, "icon-maskable-512.png", DEST / "maskable.svg")]
     with tempfile.TemporaryDirectory(prefix="ontology-icons-") as tmp:
         temp = Path(tmp)
         for size, name, source in exports:
@@ -44,6 +44,15 @@ def main():
                 raise RuntimeError(f"Chromium returned incorrect dimensions for {name}")
             (DEST / name).write_bytes(data)
             print(name)
+
+
+    images = [(size, (DEST / f"icon-{size}.png").read_bytes()) for size in (16, 32, 48)]
+    table = struct.pack("<HHH", 0, 1, len(images))
+    offset = 6 + len(images) * 16
+    for size, image in images:
+        table += struct.pack("<BBBBHHII", size, size, 0, 0, 1, 32, len(image), offset)
+        offset += len(image)
+    (WEB / "favicon.ico").write_bytes(table + b"".join(data for _, data in images))
 
 
 if __name__ == "__main__":
